@@ -337,7 +337,7 @@ function diveHome(bot: Bot, box: { left: number; top: number; right: number; bot
 }
 
 // ── Per-bot size ─────────────────────────────────────────────────────────────
-const TOUR = ['talking', 'bulb', 'hammer', 'build', 'sprout', 'wrench', 'pace', 'scroll', 'type', 'sweat', 'rain', 'failed', 'tower', 'hearts', 'dizzy', 'bubble', 'peek', 'chase', 'sleeping', 'stretch'];
+const TOUR = ['talking', 'bulb', 'hammer', 'build', 'wrench', 'pace', 'scroll', 'type', 'sweat', 'rain', 'failed', 'tower', 'hearts', 'dizzy', 'bubble', 'peek', 'chase', 'sleeping', 'stretch'];
 const SIZE_KEY = 'bc-size-';
 const clampSize = (n: number) => Math.min(2.2, Math.max(0.5, n));
 function readBotSize(botId: string): number {

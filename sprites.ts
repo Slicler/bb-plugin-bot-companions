@@ -256,7 +256,7 @@ export interface FaceState {
 }
 
 /** Busywork during a long command; a different one each time. */
-export const BUSY = ['hammer', 'build', 'sprout', 'wrench', 'pace', 'scroll', 'type'] as const;
+export const BUSY = ['hammer', 'build', 'wrench', 'pace', 'scroll', 'type'] as const;
 export type Busy = (typeof BUSY)[number];
 
 /** Only one thing floats above the head at a time, most important first. */
@@ -345,7 +345,6 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
     if (kind === 'hammer') { dx = sd * 1.4 * U; dy = 1.4 * U; }
     else if (kind === 'wrench') { dx = sd * 1.4 * U; dy = 0.8 * U; }
     else if (kind === 'build') { dx = sd * 1.6 * U; dy = (t % 5000) < 2500 ? 0.6 * U : -0.6 * U; }
-    else if (kind === 'sprout') { dx = sd * 1.6 * U; dy = 1.2 * U; }
     else if (kind === 'scroll') { dx = sd * 1.6 * U + Math.sin(face.now / 240) * 0.5 * U; dy = -1 * U + ((t % 4200) / 4200) * 2.6 * U; }
     else if (kind === 'type') { dx = Math.sin(face.now / 210) * 1.2 * U; dy = 1.6 * U; }
     else if (kind === 'pace') {
@@ -969,44 +968,6 @@ function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, box: { left: number
     const h = handAt(0.5);
     ctx.fillStyle = hand;
     rect(h.x + (reaching ? 4 * k : 0), h.y - U, 2 * U, 2 * U);
-    return;
-  }
-
-  if (kind === 'sprout') {
-    // Waters a seedling that grows a leaf every few seconds, then blooms.
-    const px = b.right + 14 * k;
-    const leaves = Math.min(4, Math.floor(t / 3000));
-    ctx.fillStyle = '#7fa58d';
-    rows(['#####', '.###.'], px - 2.5 * U, b.bottom - 2 * U, U);
-    const stem = 1 + leaves * 1.5;
-    ctx.fillStyle = '#5fa36f';
-    rect(px - U / 2, b.bottom - 2 * U - stem * U, U, stem * U);
-    ctx.fillStyle = '#8fd19a';
-    for (let i = 0; i < leaves; i++) {
-      const ly = b.bottom - 2 * U - (1.6 + i * 1.5) * U;
-      rect(px + (i % 2 ? -2.5 : 0.5) * U, ly, 2 * U, U);
-    }
-    if (leaves >= 4) {
-      ctx.fillStyle = '#f3b8c8';
-      rows(['.#.', '#.#', '.#.'], px - 1.5 * U, b.bottom - 2 * U - stem * U - 3 * U, U);
-    }
-    // The watering can tips every couple of seconds.
-    const f = (now % 2200) / 2200;
-    const pour = f < 0.55;
-    const h = handAt(0.42);
-    const cx = px - 9 * k;
-    const cy = b.top + 0.28 * H - (pour ? 0 : 2 * k);
-    ctx.fillStyle = '#b7c8f0';
-    rows(pour ? ['###..', '####.', '###.#'] : ['###..', '###..', '#####'], cx - 2.5 * U, cy, U);
-    if (pour) {
-      ctx.fillStyle = '#9cc6f0';
-      for (let i = 0; i < 3; i++) {
-        const d = ((now / 380 + i / 3) % 1);
-        rect(cx + 2.5 * U + d * 2 * k, cy + 3 * U + d * (b.bottom - 2 * U - stem * U - cy - 3 * U), U * 0.7, U * 0.7);
-      }
-    }
-    ctx.fillStyle = hand;
-    rect(h.x, h.y - U, 2 * U, 2 * U);
     return;
   }
 
