@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { definePluginApp, experimental_useSidebarThreads, useRpc } from '@get-bb/plugin-sdk/app';
 import type { Bot, Friend, Work, rpcContract } from './server';
-import { sprite, drawBody, drawDrops, drawFace, drawMini, restParticles, PIXEL, screenScale, view, type Expression, type Mood } from './sprites';
+import { sprite, drawAccessory, accessoryFor, drawBody, drawDrops, drawFace, drawMini, restParticles, PIXEL, BUSY, screenScale, view, type AccessoryChoice, type Busy, type Expression, type Mood } from './sprites';
 import { SoftBody, type World } from './softbody';
 import './style.css';
 
@@ -31,8 +31,32 @@ class FrameRecorder {
   right = -Infinity;
   bottom = -Infinity;
   private scale = 1;
+  // An optional squash/shift applied to everything drawn while it is set
+  // (puddle nap, stretch, peek-a-boo), and a floor below which nothing shows.
+  private warp: { ox: number; oy: number; sx: number; sy: number; dx: number; dy: number } | null = null;
+  private clipY: number | null = null;
+  setWarp(w: { ox: number; oy: number; sx: number; sy: number; dx: number; dy: number } | null, clipY: number | null = null) {
+    this.warp = w;
+    this.clipY = clipY;
+  }
+  private map(x: number, y: number, w: number, h: number): [number, number, number, number] | null {
+    const v = this.warp;
+    if (v) {
+      x = v.ox + (x - v.ox) * v.sx + v.dx;
+      y = v.oy + (y - v.oy) * v.sy + v.dy;
+      w *= v.sx;
+      h *= v.sy;
+    }
+    if (this.clipY !== null) {
+      if (y >= this.clipY) return null;
+      if (y + h > this.clipY) h = this.clipY - y;
+    }
+    return [x, y, w, h];
+  }
   reset(scale: number) {
     this.ops.length = 0;
+    this.warp = null;
+    this.clipY = null;
     this.scale = scale;
     this.left = this.top = Infinity;
     this.right = this.bottom = -Infinity;
@@ -53,12 +77,16 @@ class FrameRecorder {
     this.ops.push('f');
   }
   rect(x: number, y: number, w: number, h: number) {
-    this.ops.push('r', x, y, w, h);
-    this.grow(x, y, w, h);
+    const m = this.map(x, y, w, h);
+    if (!m) return;
+    this.ops.push('r', ...m);
+    this.grow(...m);
   }
   fillRect(x: number, y: number, w: number, h: number) {
-    this.ops.push('R', x, y, w, h);
-    this.grow(x, y, w, h);
+    const m = this.map(x, y, w, h);
+    if (!m) return;
+    this.ops.push('R', ...m);
+    this.grow(...m);
   }
   private grow(x: number, y: number, w: number, h: number) {
     this.left = Math.min(this.left, x);
@@ -132,6 +160,60 @@ const setOff = (v: boolean) => {
   offListeners.forEach((l) => l());
 };
 
+// Accessory choices are device-local, like companion visibility and placement.
+const ACCESSORY_KEY = 'bot-companions-accessory-choices';
+const ACCESSORIES: { value: AccessoryChoice; label: string }[] = [
+  { value: 'auto', label: 'Automatic' },
+  { value: 'none', label: 'None' },
+  { value: 'hardhat', label: 'Hard hat' },
+  { value: 'tie', label: 'Tie' },
+  { value: 'bell', label: 'Bell' },
+  { value: 'beret', label: 'Beret' },
+  { value: 'headphones', label: 'Headphones' },
+  { value: 'earbuds', label: 'White earbuds' },
+  { value: 'glasses', label: 'Glasses' },
+  { value: 'antenna', label: 'Antenna' },
+  { value: 'sprout', label: 'Sprout' },
+  { value: 'bow', label: 'Bow' },
+  { value: 'play', label: 'Play button' },
+];
+const accessoryListeners = new Set<() => void>();
+const accessorySnapshot = () => {
+  try {
+    return localStorage.getItem(ACCESSORY_KEY) ?? '{}';
+  } catch {
+    return '{}';
+  }
+};
+const subscribeAccessories = (listener: () => void) => {
+  accessoryListeners.add(listener);
+  const onStorage = (e: StorageEvent) => e.key === ACCESSORY_KEY && listener();
+  window.addEventListener('storage', onStorage);
+  return () => {
+    accessoryListeners.delete(listener);
+    window.removeEventListener('storage', onStorage);
+  };
+};
+function accessoryChoiceFor(id: string, snapshot = accessorySnapshot()): AccessoryChoice {
+  try {
+    const value = JSON.parse(snapshot)?.[id];
+    return ACCESSORIES.some((choice) => choice.value === value) ? value : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+function setAccessoryChoice(id: string, value: AccessoryChoice) {
+  try {
+    const choices = JSON.parse(accessorySnapshot()) as Record<string, AccessoryChoice>;
+    if (value === 'auto') delete choices[id];
+    else choices[id] = value;
+    localStorage.setItem(ACCESSORY_KEY, JSON.stringify(choices));
+  } catch {
+    // Private mode.
+  }
+  accessoryListeners.forEach((listener) => listener());
+}
+
 // Personality: how runny each kind of bot is. All of them are liquid in
 // motion and only hold their true form at rest; nothing bounces.
 function tuningFor(bot: Bot, k: number) {
@@ -147,10 +229,140 @@ function tuningFor(bot: Bot, k: number) {
   };
 }
 
+// ── Home slots: the mobile bots bar and the sidebar ────────────────────────────────────────────────
+// On a phone the Mobile plugin shows a bar of bot faces. The companion jumps
+// out of its bot's slot when the chat opens and dives back in when you leave;
+// data-bc-out on the slot hides the face there while the companion is out.
+
+// The same goes for the sidebar, on any screen size: the Mobile plugin draws a
+// pixel face in each bot row (.sc-side-face). The first slot actually on
+// screen wins, so on a phone that's the bar, and on a desktop the sidebar
+// (when it's open).
+function barSlot(botId: string): HTMLElement | null {
+  const id = CSS.escape(botId);
+  // A phone's sidebar is a drawer that stays in the page while closed; use it only while open.
+  const drawer = matchMedia('(max-width: 767px)').matches && !document.querySelector('[data-testid="sidebar-mobile-backdrop"][data-state="open"]');
+  const bar = document.querySelector<HTMLElement>(`.sc-bar-item[data-bot-id="${id}"]`);
+  if (bar || drawer) return bar;
+  for (const el of Array.from(document.querySelectorAll<HTMLElement>(`.sc-bar-item[data-bot-id="${id}"], .sc-side-face[data-bot-id="${id}"]`))) {
+    const r = el.getBoundingClientRect();
+    if (r.width && r.height && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight) return el;
+  }
+  return null;
+}
+
+let outTokens = 0;
+function markOut(slot: HTMLElement): string {
+  const token = String(++outTokens);
+  slot.setAttribute('data-bc-out', token);
+  return token;
+}
+function markIn(slot: HTMLElement, token: string) {
+  if (slot.getAttribute('data-bc-out') === token) slot.removeAttribute('data-bc-out');
+}
+
+/** Throw the body from `from` so it peaks well above `to` and comes down on it. */
+function launch(body: SoftBody, from: { x: number; y: number }, to: { x: number; y: number }, gravity: number, k: number, extra = 0) {
+  const peak = Math.min(from.y, to.y) - (110 + extra) * k;
+  const flight0 = Math.sqrt((2 * (from.y - peak)) / gravity);
+  // Air drag eats roughly a fifth of the climb, so throw harder than the drag-free answer.
+  const vy = -Math.sqrt(2 * gravity * (from.y - peak)) * 1.15;
+  const flight = flight0 + Math.sqrt((2 * Math.max(0, to.y - peak)) / gravity);
+  const vx = ((to.x - from.x) / flight) * 1.15;
+  for (const p of body.particles) {
+    p.vx = vx;
+    p.vy = vy;
+  }
+}
+
+/** Shift the whole body by (dx, dy), stopped. */
+function moveBody(body: SoftBody, dx: number, dy: number) {
+  for (const p of body.particles) {
+    p.x += dx;
+    p.y += dy;
+    p.gx += dx;
+    p.gy += dy;
+    p.vx = 0;
+    p.vy = 0;
+  }
+}
+
+/**
+ * A quick hop from where the companion stands back into its own slot. The bar
+ * reflows while it flies (name pills grow and shrink as the chat changes), so
+ * it finds its slot by bot id and re-aims at the face there every frame.
+ */
+function diveHome(bot: Bot, box: { left: number; top: number; right: number; bottom: number }, token: string) {
+  const size = Math.max(24, box.right - box.left);
+  const img = document.createElement('img');
+  img.src = sprite(bot);
+  img.alt = '';
+  img.setAttribute('aria-hidden', 'true');
+  Object.assign(img.style, {
+    position: 'fixed', left: '0', top: '0', width: `${size}px`, height: `${size}px`,
+    imageRendering: 'pixelated', pointerEvents: 'none', zIndex: '45', transformOrigin: '50% 50%',
+  });
+  document.body.appendChild(img);
+  const from = { x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 };
+  let to = from;
+  const DURATION = 520;
+  const start = performance.now();
+  const finish = () => {
+    img.remove();
+    const slot = barSlot(bot.id);
+    if (slot) markIn(slot, token);
+  };
+  const frame = (now: number) => {
+    const slot = barSlot(bot.id);
+    const face = slot?.querySelector('svg') ?? slot;
+    if (face) {
+      const r = face.getBoundingClientRect();
+      // The face is shrunk while its companion is out; its centre is still the target.
+      if (r.width || r.height) to = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }
+    const t = Math.min(1, (now - start) / DURATION);
+    const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; // ease in-out
+    // A quadratic arc over the top, ending on wherever the slot is now.
+    const cx = (from.x + to.x) / 2;
+    const cy = Math.min(from.y, to.y) - 90;
+    const x = (1 - e) ** 2 * from.x + 2 * (1 - e) * e * cx + e * e * to.x;
+    const y = (1 - e) ** 2 * from.y + 2 * (1 - e) * e * cy + e * e * to.y;
+    const scale = 1 + (30 / size - 1) * e;
+    const squash = t < 0.15 ? 0.85 : t < 0.5 ? 1.1 : 1;
+    img.style.transform = `translate(${x - size / 2}px, ${y - size / 2}px) scale(${scale}) scaleY(${squash})`;
+    if (t < 1 && img.isConnected) requestAnimationFrame(frame);
+    else finish();
+  };
+  requestAnimationFrame(frame);
+}
+
+// ── Per-bot size ─────────────────────────────────────────────────────────────
+const TOUR = ['talking', 'bulb', 'hammer', 'build', 'sprout', 'wrench', 'pace', 'scroll', 'type', 'sweat', 'rain', 'failed', 'tower', 'hearts', 'dizzy', 'bubble', 'peek', 'chase', 'sleeping', 'stretch'];
+const SIZE_KEY = 'bc-size-';
+const clampSize = (n: number) => Math.min(2.2, Math.max(0.5, n));
+function readBotSize(botId: string): number {
+  try {
+    const n = Number(localStorage.getItem(SIZE_KEY + botId));
+    return n > 0 ? clampSize(n) : 1;
+  } catch {
+    return 1;
+  }
+}
+function saveBotSize(botId: string, n: number) {
+  try {
+    if (Math.abs(n - 1) < 0.02) localStorage.removeItem(SIZE_KEY + botId);
+    else localStorage.setItem(SIZE_KEY + botId, n.toFixed(3));
+  } catch {
+    // Private mode: the size lasts until the page reloads.
+  }
+}
+
 function Companion({ threadId, projectId }: { threadId: string; projectId: string | null }) {
   const rpc = useRpc<typeof rpcContract>();
   const off = useSyncExternalStore(subscribeOff, readOff);
+  const accessoryState = useSyncExternalStore(subscribeAccessories, accessorySnapshot);
   const [bot, setBot] = useState<Bot | null>(null);
+  const accessory = bot ? accessoryChoiceFor(bot.id, accessoryState) : 'auto';
   // Size follows the screen: full on desktop, smaller on tablets and phones.
   const [scale, setScale] = useState(screenScale);
   useEffect(() => {
@@ -165,6 +377,13 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       window.clearTimeout(timer);
     };
   }, []);
+  // Your size for this bot (scroll over it, or pinch it), on top of the screen size. Saved per bot.
+  const [sizes, setSizes] = useState<Record<string, number>>({});
+  const size = bot ? sizes[bot.id] ?? readBotSize(bot.id) : 1;
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
+  // A resize rebuilds the body; this carries it over in place instead of diving home and jumping out again.
+  const carry = useRef<{ x: number; bottom: number; half: number; size: number; out: { slot: HTMLElement; token: string } | null } | null>(null);
   const [shown, setShown] = useState(() => {
     try {
       return localStorage.getItem('bot-companions-hidden') !== 'true';
@@ -224,7 +443,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
 
   useEffect(() => {
     if (!bot || !shown || off) return;
-    const k = scale;
+    const k = scale * size;
     view.k = k;
     const spacing = SPACING * k;
     const tune = tuningFor(bot, k);
@@ -243,10 +462,17 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     let lastWork = 0;
     let lively = false;
     let raf = 0;
+    let nap = 0;
     let last = 0;
     let acc = 0;
     let nextMeasure = 0;
     let world: World | null = null;
+    // Jumping out of the bots bar: free of the floor and the message box until it clears them.
+    let launching = 0;
+    let launchTo = { x: 0, y: 0 };
+    let tries = 0;
+    let stuckSince = 0;
+    let out: { slot: HTMLElement; token: string } | null = null;
     let home = { x: 0, y: 0 };
     // Idle expressions: every several seconds it glances, widens, squints or
     // smiles for a moment, and blinks at random intervals.
@@ -272,7 +498,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     let outcome: { at: number; turn: 'ok' | 'failed' | 'interrupted' | 'none' } | null = null;
     let asking = false;
     const askWork = () => {
-      if (!busy.current || document.hidden || asking) return;
+      if (!busy.current || document.hidden || document.documentElement.hasAttribute('data-calm') || asking) return;
       asking = true;
       rpc.call('activity', { threadId }).then(
         (v) => {
@@ -305,6 +531,37 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     let reliefUntil = 0;
     let lastQueued = 0;
     let chewUntil = 0;
+    // Antics (picked from the Bot antics previews, 2026-12-03).
+    const rand = (a: number, b: number) => a + Math.random() * (b - a);
+    let bubbleAt = 0; // bubblegum, now and then when idle
+    let nextBubble = performance.now() + rand(240000, 540000);
+    let peekAt = 0; // peek-a-boo behind the message box, now and then when idle
+    let nextPeek = performance.now() + rand(180000, 420000);
+    let bulbUntil = 0; // a lightbulb the moment thinking turns into writing
+    let bulbTurn = false;
+    let prevAwake: Mood = 'idle';
+    let flung = false; // flung in an extreme way: dizzy when it lands
+    let tossed = false; // any other throw or fall from your hand: wheee, then a grin
+    let releasedAt = -Infinity;
+    let grinUntil = 0;
+    const shakes: number[] = []; // times the held bot's direction flipped
+    let hand = { x: 0, y: 0, dx: 0, dy: 0 };
+    let dizzyUntil = 0;
+    let heartsUntil = 0; // you said thanks
+    let lastDraft = '';
+    let workKind: Work | null = null; // busywork through a long command
+    let chore: Busy | null = null;
+    let busySince = 0;
+    let busyNext = Math.floor(Math.random() * BUSY.length);
+    let nextPace = 0;
+    let paceDir = 1;
+    let paceHome = 0;
+    let workSince = 0;
+    let lookAt = 0; // cursor chase
+    let nextChase = 0;
+    let chaseHops = 0;
+    let puddle = 0; // 0..1, melting into a nap
+    const THANKS = /\b(thanks|thank you|thank u|thx|ty|tysm|appreciate it|cheers)\b/i;
     const arrived = new Map<string, number>();
     // Watch the reply grow without reading the whole transcript: only the nodes
     // that were added or removed are measured, and only while the chat is working.
@@ -332,10 +589,32 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     };
     document.addEventListener('input', onType, true);
     document.addEventListener('keyup', onType, true);
+    // Kinetic scroll energy stays inside this companion's own pane and uses
+    // the existing collision world, so a flick cannot bypass the composer.
+    const scrollPositions = new WeakMap<Element, { top: number; at: number }>();
+    let scrollIntent = 0;
+    const onScrollIntent = (e: Event) => { if (e.target instanceof Element && e.target.closest('[data-thread-window]')) scrollIntent = performance.now(); };
+    document.addEventListener('wheel', onScrollIntent, { capture: true, passive: true });
+    document.addEventListener('touchmove', onScrollIntent, { capture: true, passive: true });
+    let scrollKick = 0;
+    let scrollAt = 0;
+    const onScroll = (event: Event) => {
+      const el = event.target;
+      if (!(el instanceof HTMLElement) || !el.closest('[data-thread-window]') || !anchor.current?.closest('[data-split-pane-id]')?.contains(el)) return;
+      const now = performance.now(), last = scrollPositions.get(el);
+      scrollPositions.set(el, { top: el.scrollTop, at: now });
+      if (now - scrollIntent > 1500 || !last || now - last.at > 200 || !document.documentElement.hasAttribute('data-kinetic') || reduced.matches || document.documentElement.hasAttribute('data-calm')) return;
+      const speed = (el.scrollTop - last.top) / Math.max(16, now - last.at);
+      if (Math.abs(speed) > .6) { scrollKick = Math.max(-1, Math.min(1, speed / 5)); scrollAt = now; }
+    };
+    document.addEventListener('scroll', onScroll, true);
     let settleSince = 0;
     let wasMoved = false;
     let look: { x: number; y: number } | null = null;
-    const onLook = (e: PointerEvent) => (look = { x: e.clientX, y: e.clientY });
+    const onLook = (e: PointerEvent) => {
+      look = { x: e.clientX, y: e.clientY };
+      lookAt = performance.now();
+    };
     window.addEventListener('pointermove', onLook, { passive: true });
 
     const spawn = (at: { x: number; y: number }) => {
@@ -351,7 +630,10 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     };
 
     const loop = (now: number) => {
-      raf = requestAnimationFrame(loop);
+      // Calm (bb isn't the window you're using): a few frames a second leaves
+      // the GPU to whatever you're working in, such as a video editor.
+      if (document.documentElement.hasAttribute('data-calm')) nap = window.setTimeout(() => (raf = requestAnimationFrame(loop)), 250);
+      else raf = requestAnimationFrame(loop);
       const btn = actor.current;
       if (!btn || !anchor.current) return;
       if (document.hidden) {
@@ -380,6 +662,13 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
           if (composerEl) boxWatcher.observe(composerEl);
         }
         const composer = composerEl?.getBoundingClientRect();
+        // A sent message clears the draft: a thank-you gets heart eyes.
+        const editor = composerEl?.querySelector<HTMLElement>('textarea, [contenteditable="true"]') ?? null;
+        const draft = editor ? (editor instanceof HTMLTextAreaElement ? editor.value : editor.textContent ?? '') : '';
+        if (lastDraft.trim() && !draft.trim() && THANKS.test(lastDraft) && performance.now() - typedAt < 8000) heartsUntil = performance.now() + 3500;
+        lastDraft = draft;
+        // Bottom padding is space other plugins reserve (the mobile bots bar), not floor.
+        const floor = Math.min(innerHeight, r.bottom - (parseFloat(getComputedStyle(pane!).paddingBottom) || 0));
         // Watch the reply text grow, to tell talking from thinking.
         const thread = pane?.querySelector('[data-thread-window]') ?? null;
         if (thread !== watched) {
@@ -390,25 +679,55 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         // localStorage 'bc-debug-mood' forces a mood, for screenshots and testing.
         try {
           forced = localStorage.getItem('bc-debug-mood');
+          // 'tour' plays every antic in turn, 4.5 s each (for demos and recordings).
+          if (forced === 'tour') forced = TOUR[Math.floor(performance.now() / 4500) % TOUR.length];
         } catch {
           forced = null;
         }
         world = {
-          bounds: { left: Math.max(0, r.left) + 4, top: Math.max(0, r.top) + 52, right: Math.min(innerWidth, r.right) - 4, bottom: Math.min(innerHeight, r.bottom) - 2 },
+          bounds: { left: Math.max(0, r.left) + 4, top: Math.max(0, r.top) + 52, right: Math.min(innerWidth, r.right) - 4, bottom: floor - 2 },
           solids: composer ? [{ left: composer.left, top: composer.top, right: composer.right, bottom: composer.bottom }] : [],
         };
-        home = composer ? { x: composer.left + 70 * k, y: composer.top - 60 * k } : { x: r.left + 80 * k, y: r.bottom - 80 * k };
+        home = composer ? { x: composer.left + 70 * k, y: composer.top - 60 * k } : { x: r.left + 80 * k, y: floor - 80 * k };
         btn.style.display = 'block';
+        const carried = carry.current;
+        if (!bodyRef.current && carried) {
+          carry.current = null;
+          // Grow or shrink where it stood, feet on the same spot.
+          spawn({ x: carried.x, y: carried.bottom - carried.half * (size / carried.size) });
+          out = carried.out;
+        }
         if (!bodyRef.current) {
           const p = saved();
           const b = world.bounds;
-          spawn(p ? { x: b.left + p.u * (b.right - b.left), y: b.top + p.v * (b.bottom - b.top) - 20 } : home);
+          let to = p ? { x: b.left + p.u * (b.right - b.left), y: b.top + p.v * (b.bottom - b.top) - 20 } : home;
+          // Never aim at a spot under or inside the message box.
+          const box = world.solids[0];
+          if (box && to.y > box.top - 30 * k && to.x > box.left && to.x < box.right) to = home;
+          const slot = barSlot(bot.id);
+          const sr = slot?.getBoundingClientRect();
+          if (slot && sr && sr.width && sr.top < innerHeight && !reduced.matches && bot.avatar.motion !== 'still') {
+            const from = { x: sr.left + sr.width / 2, y: sr.top + sr.height / 2 };
+            spawn(from);
+            launch(bodyRef.current!, from, to, tune.gravity, k);
+            out = { slot, token: markOut(slot) };
+            launching = now + 2500;
+            launchTo = to;
+            tries = 0;
+          } else spawn(to);
         }
       }
       const body = bodyRef.current;
       if (!body || !world) return;
       const still = reduced.matches || bot.avatar.motion === 'still' || document.documentElement.hasAttribute('data-calm');
       const ui = input.current;
+      if (scrollKick && !still && !body.held && !ui.down && !launching && now - scrollAt < 160) {
+        for (const particle of body.particles) {
+          particle.vx = Math.max(-220, Math.min(220, particle.vx + scrollKick * 65));
+          particle.vy = Math.max(-420, particle.vy - Math.abs(scrollKick) * (body.grounded ? 320 : 18));
+        }
+        scrollKick = 0;
+      }
 
       if (ui.reset) {
         ui.reset = false;
@@ -438,7 +757,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         work = { kind: null, until: 0 };
       } else if (!prevBusy && isBusy) outcome = null;
       prevBusy = isBusy;
-      const stress = isBusy ? Math.min(3, live.failed) : 0;
+      const stress = forced === 'rain' ? 2 : isBusy ? Math.min(3, live.failed) : 0;
       if (lastStress > 0 && stress === 0 && isBusy) reliefUntil = now + 1400;
       lastStress = stress;
       if (live.queued < lastQueued) chewUntil = now + 800;
@@ -447,7 +766,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       const working = isBusy && now < work.until;
       const ended = outcome && now - outcome.at < 2800 ? outcome.turn : 'none';
       // Mood: what the chat (and you) are doing right now.
-      const awake: Mood = forced === 'thinking' || forced === 'talking' ? forced : body.held
+      const awake: Mood = forced === 'thinking' || forced === 'talking' || forced === 'failed' || forced === 'done' || forced === 'needs' ? forced : body.held
         ? 'held'
         : pending
           ? 'needs'
@@ -467,8 +786,15 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       // After a while with nothing going on it dozes off (sooner at night).
       if (awake !== 'idle' || ui.down || now < ui.greet) lastActive = now;
       const hour = new Date().getHours();
-      const mood: Mood = awake === 'idle' && now - lastActive > (hour >= 23 || hour < 6 ? 120000 : 360000) ? 'sleeping' : awake;
-      if (prevMood === 'sleeping' && mood !== 'sleeping') wakeUntil = now + 700;
+      const mood: Mood = forced === 'sleeping' ? 'sleeping' : awake === 'idle' && now - lastActive > (hour >= 23 || hour < 6 ? 120000 : 360000) ? 'sleeping' : awake;
+      if (prevMood === 'sleeping' && mood !== 'sleeping') wakeUntil = now + 1400;
+      // Lightbulb: the first time a turn goes from thinking to writing.
+      if (!isBusy) bulbTurn = false;
+      if (prevAwake === 'thinking' && awake === 'talking' && !bulbTurn && !still) {
+        bulbTurn = true;
+        bulbUntil = now + 1500;
+      }
+      prevAwake = awake;
       if (mood !== prevMood) {
         if (mood === 'done') body.impulse(0, -340 * k);
         prevMood = mood;
@@ -482,7 +808,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         nextShake = now + 900;
       }
       // Friends nearby: sub-threads of this chat and other bots that are busy right now.
-      const guests = isBusy || pending ? friendsRef.current.filter((f) => f.id !== bot.id && f.mainThreadId && info.current.busyIds.has(f.mainThreadId)).slice(0, 3) : [];
+      const guests = forced === 'tower' ? friendsRef.current.filter((f) => f.id !== bot.id).slice(0, 3) : isBusy || pending ? friendsRef.current.filter((f) => f.id !== bot.id && f.mainThreadId && info.current.busyIds.has(f.mainThreadId)).slice(0, 3) : [];
       const helpers = Math.min(3, info.current.helpers);
       // Talking: a syllable rhythm (two beating waves) drives the mouth and
       // a little pulse through the body.
@@ -518,12 +844,174 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         exprUntil = now + 1200 + Math.random() * 2200;
       }
       if (now < ui.greet) expr = 'happy';
-      if (now < wakeUntil) expr = 'wide';
+      if (now < wakeUntil) expr = now < wakeUntil - 500 ? 'blink' : 'wide';
+
+      // ── Antics ──
+      const idleNow = mood === 'idle' && !still && !ui.down && !body.held && !launching;
+      const msgTop = world.solids[0];
+      // Bubblegum.
+      if (bubbleAt && (now - bubbleAt > 3400 || !idleNow)) bubbleAt = 0;
+      if (!bubbleAt && idleNow && body.grounded && now > nextBubble) {
+        bubbleAt = now;
+        nextBubble = now + rand(240000, 540000);
+      } else if (!idleNow) nextBubble = Math.max(nextBubble, now + 60000);
+      const gum = bubbleAt ? (now - bubbleAt) / 3400 : null;
+      // Peek-a-boo: sink behind the message box, peek out, duck, come back up.
+      if (peekAt && !idleNow) peekAt = 0;
+      if (!peekAt && idleNow && body.grounded && !bubbleAt && now > nextPeek) {
+        peekAt = now;
+        nextPeek = now + rand(180000, 420000);
+      } else if (!idleNow) nextPeek = Math.max(nextPeek, now + 60000);
+      let depth = 0;
+      if (peekAt) {
+        const p = (now - peekAt) / 4400;
+        const e = (x: number) => x * x * (3 - 2 * x);
+        depth = p < 0.16 ? e(p / 0.16) : p < 0.3 ? 1 : p < 0.4 ? 1 - 0.5 * e((p - 0.3) / 0.1) : p < 0.66 ? 0.5 : p < 0.72 ? 0.5 + 0.5 * e((p - 0.66) / 0.06) : p < 0.8 ? 1 : p < 1 ? 1 - e((p - 0.8) / 0.2) : 0;
+        if (p >= 1) peekAt = 0;
+        if (p > 0.42 && p < 0.66) expr = p < 0.54 ? 'lookL' : 'lookR';
+      }
+      // Cursor chase: hop after a pointer that moves close by, a few hops at a time.
+      if (idleNow && body.grounded && look && now - lookAt < 1200 && now > nextChase && !peekAt) {
+        const dx = look.x - body.center.x;
+        const dy = look.y - body.center.y;
+        // Stay on the surface it's on: along the top of the message box, or on the floor beside it.
+        const solid = world.solids[0];
+        const cb = body.bbox();
+        const half = (cb.right - cb.left) / 2;
+        const nx = body.center.x + Math.sign(dx) * 45 * k;
+        const onTop = !!solid && cb.bottom <= solid.top + 8 * k;
+        const fits = !solid || (onTop ? nx - half > solid.left && nx + half < solid.right : nx + half < solid.left - 4 * k || nx - half > solid.right + 4 * k);
+        if (fits && Math.abs(dx) > 46 * k && Math.abs(dx) < 200 * k && Math.abs(dy) < 160 * k) {
+          body.impulse(Math.sign(dx) * 150 * k, -220 * k);
+          nextChase = now + 650;
+          if (++chaseHops >= 4) {
+            chaseHops = 0;
+            nextChase = now + 20000;
+          }
+        }
+      }
+      // Dizzy after a hard throw.
+      // Dizzy only after something extreme from you: a hard shake while held, or a very
+      // fast throw. Ordinary throws and falls are fun: wheee in the air, a grin on landing.
+      if (body.held || ui.down) {
+        const mx = ui.x - hand.x;
+        const my = ui.y - hand.y;
+        if (Math.hypot(mx, my) > 10 * k) {
+          if ((mx * hand.dx + my * hand.dy) < 0) shakes.push(now); // reversed direction
+          hand = { x: ui.x, y: ui.y, dx: mx, dy: my };
+        }
+        while (shakes.length && now - shakes[0] > 1600) shakes.shift();
+        flung = shakes.length >= 6;
+        tossed = true;
+        releasedAt = now;
+      } else if (!launching && now - releasedAt < 2500) {
+        if (!body.grounded) {
+          if (now - releasedAt < 300 && speed > 1700 * k) flung = true;
+        } else if (now - releasedAt > 120 && (flung || tossed)) {
+          if (flung && !still) dizzyUntil = now + 2600;
+          else grinUntil = now + 900;
+          flung = tossed = false;
+          shakes.length = 0;
+        }
+      } else {
+        flung = tossed = false;
+        shakes.length = 0;
+      }
+      const wheee = tossed && !body.held && !ui.down && !body.grounded && !still;
+      // Track how long the current kind of work has been running.
+      if (!isBusy || work.kind !== workKind) {
+        workKind = isBusy ? work.kind : null;
+        workSince = now;
+      }
+      // Busywork once a command has been running a while: a different job each time.
+      const forcedBusy = forced && (BUSY as readonly string[]).includes(forced) ? (forced as Busy) : forced === 'chore' ? BUSY[Math.floor(now / 4500) % BUSY.length] : null;
+      const nextBusy: Busy | null = forcedBusy ?? (mood === 'working' && work.kind === 'run' && now - workSince > 6000 ? chore ?? BUSY[busyNext] : null);
+      if (nextBusy !== chore) {
+        if (nextBusy && !forcedBusy && !chore) busyNext = (busyNext + 1 + Math.floor(Math.random() * (BUSY.length - 1))) % BUSY.length;
+        chore = nextBusy;
+        busySince = now;
+        paceHome = 0;
+      }
+      // Busywork goes on whichever side has room: away from the message box and the window edge.
+      let choreSide: 1 | -1 = 1;
+      if (chore) {
+        const solid = world.solids[0];
+        const cb = body.bbox();
+        const room = 70 * k;
+        const blockedR = innerWidth - cb.right < room || (!!solid && cb.bottom > solid.top + 8 * k && cb.right <= solid.left + 4 * k && solid.left - cb.right < room);
+        const blockedL = cb.left < room || (!!solid && cb.bottom > solid.top + 8 * k && cb.left >= solid.right - 4 * k && cb.left - solid.right < room);
+        if (blockedR && !blockedL) choreSide = -1;
+      }
+      // Pacing: small steps back and forth on whatever it's standing on.
+      if (chore === 'pace' && body.grounded && !body.held && !ui.down && !still && now > nextPace) {
+        if (!paceHome) paceHome = body.center.x;
+        const off = body.center.x - paceHome;
+        if (Math.abs(off) > 20 * k) paceDir = -Math.sign(off);
+        const solid = world.solids[0];
+        const cb = body.bbox();
+        const half = (cb.right - cb.left) / 2;
+        const nx = body.center.x + paceDir * 16 * k;
+        const onTop = !!solid && cb.bottom <= solid.top + 8 * k;
+        const fits = !solid || (onTop ? nx - half > solid.left && nx + half < solid.right : nx + half < solid.left - 4 * k || nx - half > solid.right + 4 * k);
+        if (fits) body.impulse(paceDir * 70 * k, -80 * k);
+        else paceDir = -paceDir;
+        nextPace = now + (Math.random() < 0.25 ? 2200 : 950);
+      }
+      // Puddle nap: melt while asleep.
+      puddle += ((mood === 'sleeping' && !still ? 1 : 0) - puddle) * Math.min(1, dt * 2.2);
+      if (puddle < 0.002) puddle = 0;
+      // localStorage 'bc-debug-mood' can also force an antic, for screenshots and testing.
+      if (forced === 'bubble' && !bubbleAt) bubbleAt = now;
+      if (forced === 'peek' && !peekAt) peekAt = now;
+      if (forced === 'bulb' && now > bulbUntil + 700) bulbUntil = now + 1500;
+      if (forced === 'hearts') heartsUntil = now + 500;
+      if (forced === 'dizzy') dizzyUntil = now + 500;
+      if (forced === 'stretch' && now > wakeUntil + 900) wakeUntil = now + 1400;
+      if (forced === 'sweat') live.context = 0.9;
+      const stretch = now < wakeUntil && !still ? Math.sin(Math.PI * Math.min(1, (1400 - (wakeUntil - now)) / 1400)) : 0;
 
       // Physics at a fixed step, however fast the screen refreshes.
       acc = Math.min(acc + dt, STEP * 8);
+      const msgBox = world.solids[0];
+      if (launching) {
+        const box = body.bbox();
+        const ground = msgBox?.top ?? world.bounds.bottom;
+        const falling = body.particles.reduce((v, p) => v + p.vy, 0) / body.particles.length > 0;
+        if (box.bottom < ground - 1 && box.top > world.bounds.top) {
+          // Cleared the message box: ordinary physics from here, so it lands on top.
+          launching = 0;
+        } else if (now > launching || (falling && box.bottom > ground + 4 && (box.top + box.bottom) / 2 > ground)) {
+          // Came back down short: hop again, higher, and after a few tries just set it on top.
+          const at = { x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 };
+          if (++tries <= 3 && now <= launching) launch(body, at, launchTo, tune.gravity, k, tries * 50);
+          else {
+            const bottom = Math.min(launchTo.y + (box.bottom - box.top) / 2, ground - 4);
+            moveBody(body, launchTo.x - at.x, bottom - box.bottom);
+            launching = 0;
+          }
+        }
+      } else if (msgBox && !body.held && !ui.down) {
+        // Stuck under (or inside) the message box: after a moment, hop back out on top.
+        const box = body.bbox();
+        const cx = (box.left + box.right) / 2;
+        // Overlapping it at all counts: the box tends to squeeze it out into the gap at its side.
+        const under = (box.top + box.bottom) / 2 > msgBox.top + 4 && box.right > msgBox.left && box.left < msgBox.right;
+        if (!under) stuckSince = 0;
+        else if (!stuckSince) stuckSince = now;
+        else if (now - stuckSince > 350) {
+          stuckSince = 0;
+          launchTo = home;
+          tries = 0;
+          launch(body, { x: cx, y: (box.top + box.bottom) / 2 }, home, tune.gravity, k);
+          launching = now + 2500;
+        }
+      }
+      // Mid-jump it may be below the floor or crossing the message box, so neither stops it,
+      // but the bottom of the screen always does.
+      const stepWorld: World = launching ? { bounds: { ...world.bounds, bottom: innerHeight - 2 }, solids: [] } : world;
+      const stage: World = launching ? { bounds: { ...world.bounds, bottom: innerHeight }, solids: [] } : world;
       while (acc >= STEP) {
-        body.step(STEP, world);
+        body.step(STEP, stepWorld);
         acc -= STEP;
       }
       if (still) body.drops.length = 0;
@@ -548,16 +1036,30 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       // Draw: drops, body, face — all on the same screen-fixed block grid.
       // Lively moments draw at up to 60 fps, quiet ones at 30; physics keeps
       // its fixed step either way.
-      lively = body.held || !body.grounded || body.drops.length > 0 || mood === 'talking' || mood === 'working' || mood === 'needs' || mood === 'done' || mood === 'failed' || guests.length > 0 || helpers > 0 || live.queued > 0 || now < chewUntil || ui.down || now < ui.greet;
+      lively = body.held || !body.grounded || body.drops.length > 0 || mood === 'talking' || mood === 'working' || mood === 'needs' || mood === 'done' || mood === 'failed' || guests.length > 0 || helpers > 0 || live.queued > 0 || now < chewUntil || ui.down || now < ui.greet || !!peekAt || !!bubbleAt || now < dizzyUntil || now < heartsUntil || now < bulbUntil || now < wakeUntil || (puddle > 0.01 && puddle < 0.99);
       if (now - lastDraw >= (lively ? 15 : 32)) {
         lastDraw = now;
         const ratio = devicePixelRatio || 1;
         rec.reset(ratio);
         const r = rec as unknown as CanvasRenderingContext2D;
         drawDrops(r, body.drops, bot.avatar.color);
-        drawBody(r, body, bot.avatar.color, world.solids);
+        // Squash or shift the drawing (not the physics) for the nap, the stretch and peek-a-boo.
+        const box0 = body.bbox();
+        const sx = 1 + 0.5 * puddle - 0.18 * stretch;
+        const sy = 1 - 0.55 * puddle + 0.34 * stretch;
+        const sink = depth * (box0.bottom - box0.top + 6 * k);
+        const warped = sx !== 1 || sy !== 1 || sink > 0;
+        const cx = body.center.x;
+        // Peek-a-boo sinks into whatever it stands on: the message box or the floor.
+        const clipY = sink > 0 ? box0.bottom : null;
+        if (warped) rec.setWarp({ ox: cx, oy: box0.bottom, sx, sy, dx: 0, dy: sink }, clipY);
+        drawBody(r, body, bot.avatar.color, stage.solids);
+        // The face moves with the body but keeps its shape.
+        if (warped) rec.setWarp({ ox: 0, oy: 0, sx: 1, sy: 1, dx: 0, dy: (box0.bottom + (body.center.y - box0.bottom) * sy + sink) - body.center.y }, clipY);
         const gaze = mood === 'watching' ? caret : look;
-        drawFace(r, bot, body, { mood, expr: now < blinkUntil && mood !== 'held' ? 'blink' : expr, gaze, talk: Math.min(1, talk), now, work: mood === 'working' ? work.kind : null, stress, relief: now < reliefUntil, context: live.context, queued: live.queued, chewing: now < chewUntil, waking: now < wakeUntil });
+        drawFace(r, bot, body, { mood, expr: now < blinkUntil && mood !== 'held' ? 'blink' : expr, gaze, talk: Math.min(1, talk), now, work: mood === 'working' ? work.kind : null, stress, relief: now < reliefUntil, context: live.context, queued: live.queued, chewing: now < chewUntil, waking: now < wakeUntil, accessory,
+          wheee, grin: now < grinUntil && !still, humming: !still && ((isBusy && !pending && now - grewAt < 2500) || forced === 'talking'), bubble: gum, bulb: now < bulbUntil, hearts: now < heartsUntil && !still, busy: still ? null : chore, busySince, busySide: choreSide, dizzy: now < dizzyUntil && mood !== 'needs', stretch, sleepy: puddle });
+        rec.setWarp(null);
         // Visitors walk in from the right; this chat's own sub-threads stand on the left.
         const room = world.bounds;
         const baseY = (world.solids[0]?.top ?? room.bottom) - 3;
@@ -565,14 +1067,19 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         for (const id of arrived.keys()) if (!present.has(id)) arrived.delete(id);
         guests.forEach((f, i) => {
           if (!arrived.has(f.id)) arrived.set(f.id, now);
-          const walk = Math.min(1, (now - (arrived.get(f.id) ?? now)) / 1200);
-          const target = room.right - (24 + i * 30) * k;
-          const x = target + (1 - walk) ** 2 * (room.right + 20 * k - target);
-          drawMini(r, x, baseY, f.shape, f.color, k, now, i * 1.7, walk < 1 || isBusy);
+          const since = now - (arrived.get(f.id) ?? now);
+          const walk = Math.min(1, since / 1200);
+          // Bot tower: busy friends stack up on each other and wobble together.
+          const target = room.right - 24 * k;
+          const climb = i === 0 ? 0 : Math.min(1, Math.max(0, (since - 1200) / 450));
+          const wobble = still ? 0 : Math.sin(now / 420) * i * 2.5 * k;
+          const x = target + (1 - walk) ** 2 * (room.right + 20 * k - target) + wobble * climb;
+          const y = baseY - i * 36 * k * climb;
+          drawMini(r, x, y, f.shape, f.color, k, now, i * 1.7, i === 0 && (walk < 1 || isBusy));
         });
         for (let i = 0; i < helpers; i++) drawMini(r, room.left + (24 + i * 30) * k, baseY, bot.avatar.shape, bot.avatar.color, k, now, i * 2.3, true);
         // Only the companion's own area, clipped to the pane, in device pixels.
-        const b = world.bounds;
+        const b = stage.bounds;
         const L = Math.floor((Math.max(rec.left, b.left) * ratio) / TILE) * TILE;
         const T = Math.floor((Math.max(rec.top, b.top) * ratio) / TILE) * TILE;
         const R = Math.ceil((Math.min(rec.right, b.right) * ratio) / TILE) * TILE;
@@ -625,19 +1132,95 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     raf = requestAnimationFrame(loop);
     return () => {
       cancelAnimationFrame(raf);
+      clearTimeout(nap);
       clearInterval(workTimer);
       watcher.disconnect();
       boxWatcher.disconnect();
       window.removeEventListener('pointermove', onLook);
       document.removeEventListener('input', onType, true);
       document.removeEventListener('keyup', onType, true);
+      document.removeEventListener('scroll', onScroll, true);
+      document.removeEventListener('wheel', onScrollIntent, true);
+      document.removeEventListener('touchmove', onScrollIntent, true);
       canvas.remove();
+      const resized = carry.current?.size === -1 ? bodyRef.current : null;
+      if (resized) {
+        const box = resized.bbox();
+        carry.current = { x: resized.center.x, bottom: box.bottom, half: box.bottom - resized.center.y, size, out };
+        out = null;
+      } else carry.current = null;
+      if (out) {
+        const body = bodyRef.current;
+        const slot = barSlot(bot.id);
+        if (body && slot) diveHome(bot, body.bbox(), out.token);
+        else markIn(slot ?? out.slot, out.token);
+      }
       bodyRef.current = null;
     };
-  }, [rpc, bot, shown, off, threadId, scale]);
+  }, [rpc, bot, shown, off, threadId, scale, size, accessory]);
+
+  // Resizing: scroll over the companion on desktop (a trackpad pinch arrives
+  // as ctrl+wheel), or pinch with two fingers on it on touch screens.
+  useEffect(() => {
+    const el = actor.current;
+    if (!bot || !shown || off || !el) return;
+    let pending = 0;
+    let target = sizeRef.current;
+    const apply = (next: number) => {
+      target = clampSize(next);
+      if (pending) return;
+      // At most one rebuild per frame or so; the last value always lands.
+      pending = window.setTimeout(() => {
+        pending = 0;
+        if (Math.abs(target - sizeRef.current) < 0.005) return;
+        carry.current = { x: 0, bottom: 0, half: 0, size: -1, out: null }; // ask the teardown to carry the body over
+        sizeRef.current = target;
+        setSizes((all) => ({ ...all, [bot.id]: target }));
+        saveBotSize(bot.id, target);
+      }, 40);
+    };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+      apply(target * Math.exp(-delta * (e.ctrlKey ? 0.01 : 0.0015)));
+    };
+    let pinch: { distance: number; start: number } | null = null;
+    const span = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      const onActor = Array.from(e.touches).some((t) => t.target instanceof Node && el.contains(t.target));
+      if (!onActor) return;
+      pinch = { distance: Math.max(1, span(e.touches)), start: target };
+      // A pinch isn't a pick-up: let go of the body.
+      input.current.down = false;
+      bodyRef.current?.release();
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (!pinch || e.touches.length !== 2) return;
+      e.preventDefault();
+      apply(pinch.start * (span(e.touches) / pinch.distance));
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) pinch = null;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    document.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
+    document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
+    document.addEventListener('touchend', onTouchEnd, true);
+    document.addEventListener('touchcancel', onTouchEnd, true);
+    return () => {
+      window.clearTimeout(pending);
+      el.removeEventListener('wheel', onWheel);
+      document.removeEventListener('touchstart', onTouchStart, true);
+      document.removeEventListener('touchmove', onTouchMove, true);
+      document.removeEventListener('touchend', onTouchEnd, true);
+      document.removeEventListener('touchcancel', onTouchEnd, true);
+    };
+  }, [bot?.id, shown, off]);
 
   if (!bot || off) return null;
   const ui = input.current;
+
   return (
     <>
       <button
@@ -718,7 +1301,20 @@ function CharactersIcon({ className }: { className?: string }) {
 }
 
 function CharactersPanel({ dismiss }: { dismiss: () => void }) {
+  const rpc = useRpc<typeof rpcContract>();
   useSyncExternalStore(subscribeOff, readOff);
+  const accessoryState = useSyncExternalStore(subscribeAccessories, accessorySnapshot);
+  const [bots, setBots] = useState<Friend[]>([]);
+  const [selectedBotId, setSelectedBotId] = useState('');
+  useEffect(() => {
+    let live = true;
+    rpc.call('bots', {}).then((rows) => live && setBots(rows), () => {});
+    return () => { live = false; };
+  }, [rpc]);
+  useEffect(() => {
+    if (bots.length && !bots.some((bot) => bot.id === selectedBotId)) setSelectedBotId(bots[0].id);
+  }, [bots, selectedBotId]);
+  const selectedBot = bots.find((bot) => bot.id === selectedBotId);
   const off = readChoice();
   const resting = isResting();
   const chip = 'rounded-full border border-border px-3 py-1 text-xs text-foreground hover:bg-accent data-[on]:border-primary data-[on]:bg-accent';
@@ -737,8 +1333,84 @@ function CharactersPanel({ dismiss }: { dismiss: () => void }) {
         Off removes the chat companions and freezes the sidebar avatars, so you can compare energy use. Saved on this device
         {OFF_ON_HOST && isHost() ? '; off by default here on the bb server.' : '.'}
       </p>
+      <div className="space-y-2 border-t border-border pt-3">
+        <div>
+          <div className="text-sm font-medium text-foreground">Accessories</div>
+          <p className="text-[11px] text-muted-foreground">Choose a bot and its look. Automatic uses name-based defaults; changes are saved on this device.</p>
+        </div>
+        {bots.length === 0 ? <p className="text-xs text-muted-foreground">No bots found.</p> : (
+          <div className="space-y-2">
+            <label className="flex items-center justify-end gap-3 text-xs text-foreground">
+              <select
+                className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground"
+                aria-label="Bot to customize"
+                value={selectedBotId}
+                onChange={(e) => setSelectedBotId(e.target.value)}
+              >
+                {bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
+              </select>
+            </label>
+            {selectedBot && <label className="flex items-center justify-between gap-3 text-xs text-foreground">
+              <span>Accessory</span>
+              <select
+                className="max-w-[70%] rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground"
+                aria-label={`Accessory for ${selectedBot.name}`}
+                value={accessoryChoiceFor(selectedBot.id, accessoryState)}
+                onChange={(e) => setAccessoryChoice(selectedBot.id, e.target.value as AccessoryChoice)}
+              >
+                {ACCESSORIES.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+              </select>
+            </label>}
+          </div>
+        )}
+      </div>
     </div>
   );
+}
+
+// ── Accessories for the Mobile plugin's bots bar ────────────────────────
+// The bar draws its own pixel faces on a grid of companion blocks (at phone
+// size) and asks here for each bot's accessory, so the two always agree,
+// including choices made in Bot characters. It listens for CHANGE_EVENT.
+const CHANGE_EVENT = 'bb-companions-change';
+const PHONE_K = 0.6;
+type Geometry = { left: number; top: number; right: number; bottom: number; ax: number; eyeY: number; eyeX: number };
+type Block = { x: number; y: number; w: number; h: number; fill: string };
+
+function accessoryBlocks(bot: { id: string; name: string }, g: Geometry): Block[] {
+  const kind = accessoryFor({ name: bot.name } as Bot, accessoryChoiceFor(bot.id));
+  if (!kind) return [];
+  const px = PIXEL * PHONE_K; // one block, in companion pixels
+  const out: Block[] = [];
+  // A stand-in canvas that records rectangles; a large scale keeps kit()'s snapping out of the way.
+  const recorder = {
+    fillStyle: '#000',
+    getTransform: () => ({ a: 1000 }),
+    fillRect(x: number, y: number, w: number, h: number) {
+      out.push({ x: x / px, y: y / px, w: w / px, h: h / px, fill: String(this.fillStyle) });
+    },
+  };
+  drawAccessory(
+    recorder as unknown as CanvasRenderingContext2D,
+    kind,
+    { left: g.left * px, top: g.top * px, right: g.right * px, bottom: g.bottom * px },
+    g.ax * px, g.eyeY * px, g.eyeX * px,
+    3.125 * PHONE_K, PHONE_K, 0,
+  );
+  return out;
+}
+
+function publishAccessories(): () => void {
+  const w = window as unknown as { bbCompanions?: { accessoryBlocks: typeof accessoryBlocks } };
+  w.bbCompanions = { accessoryBlocks };
+  const notify = () => window.dispatchEvent(new Event(CHANGE_EVENT));
+  const unsubscribe = subscribeAccessories(notify);
+  notify();
+  return () => {
+    unsubscribe();
+    delete w.bbCompanions;
+    notify();
+  };
 }
 
 export default definePluginApp((app) => {
@@ -758,8 +1430,10 @@ export default definePluginApp((app) => {
       const sync = () => document.documentElement.toggleAttribute('data-bot-characters-off', readOff());
       sync();
       const unsubscribe = subscribeOff(sync);
+      const unpublish = publishAccessories();
       const dispose = () => {
         unsubscribe();
+        unpublish();
         document.documentElement.removeAttribute('data-bot-characters-off');
       };
       context.signal.addEventListener('abort', dispose, { once: true });

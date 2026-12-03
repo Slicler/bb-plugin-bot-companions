@@ -509,8 +509,12 @@ function kit(ctx) {
     const rows = (r, ox, oy, u) => r.forEach((row, ry) => [...row].forEach((ch, cx) => ch === '#' && rect(ox + cx * u, oy + ry * u, u, u)));
     return { rect, rows };
 }
-/** A small signature accessory, chosen from the bot's name (or its id for the rest). */
-function accessoryFor(bot) {
+/** A signature accessory based on the bot's name, unless explicitly customized. */
+function accessoryFor(bot, choice = 'auto') {
+    if (choice === 'none')
+        return null;
+    if (choice !== 'auto')
+        return choice;
     const n = bot.name.toLowerCase();
     if (/architect|engineer|build/.test(n))
         return 'hardhat';
@@ -524,10 +528,7 @@ function accessoryFor(bot) {
         return 'headphones';
     if (/manager|admin|ops/.test(n))
         return 'glasses';
-    let h = 0;
-    for (const c of bot.id)
-        h = (h * 31 + c.charCodeAt(0)) >>> 0;
-    return ['antenna', 'sprout', 'bow'][h % 3];
+    return null;
 }
 function drawExtras(ctx, bot, body, face, U, k, ax, eyeY, eyeX) {
     const { rect, rows } = kit(ctx);
@@ -589,7 +590,7 @@ function drawExtras(ctx, bot, body, face, U, k, ax, eyeY, eyeX) {
         return;
     const A = U * 1.6;
     const top = b.top;
-    switch (accessoryFor(bot)) {
+    switch (accessoryFor(bot, face.accessory)) {
         case 'hardhat':
             ctx.fillStyle = '#f2c230';
             rows(['..###..', '.#####.', '#######'], ax - 3.5 * A, top - 2.4 * A, A);
@@ -609,13 +610,58 @@ function drawExtras(ctx, bot, body, face, U, k, ax, eyeY, eyeX) {
             rows(['###', '.#.', '###', '###', '.#.'], ax - 1.5 * A, eyeY + 12 * k, A);
             break;
         case 'headphones': {
-            // Ear cups with a short band over each, so it fits narrow and wide bodies alike.
+            // The padded cups sit at the upper sides, with a stepped band arching over the crown.
             ctx.fillStyle = '#3a3f3d';
-            const cupTop = eyeY - 1.2 * A;
+            const cupTop = b.top + 0.8 * A;
             for (const [x, dir] of [[b.left, -1], [b.right, 1]]) {
-                rect(x - (dir < 0 ? 0.9 : 0.7) * A, cupTop, 1.6 * A, 3.2 * A);
-                rect(x - (dir < 0 ? 0.3 : 0.1) * A, cupTop - 1.2 * A, 0.6 * A + 1, 1.3 * A);
+                rect(x - (dir < 0 ? 0.9 : 0.7) * A, cupTop, 1.6 * A, 2.8 * A);
             }
+            const bandTop = b.top - 0.3 * A;
+            rect(b.left + 1.2 * A, bandTop, b.right - b.left - 2.4 * A, 0.75 * A);
+            rect(b.left + 0.65 * A, bandTop + 0.65 * A, 0.8 * A, 0.85 * A);
+            rect(b.right - 1.45 * A, bandTop + 0.65 * A, 0.8 * A, 0.85 * A);
+            rect(b.left + 0.2 * A, bandTop + 1.3 * A, 0.8 * A, 0.9 * A);
+            rect(b.right - 1 * A, bandTop + 1.3 * A, 0.8 * A, 0.9 * A);
+            break;
+        }
+        case 'earbuds': {
+            // Classic white wired earbuds, outlined so they stay visible on pale bots.
+            const u = U * 0.8;
+            const earY = eyeY - 2.2 * u;
+            const leftX = b.left + 0.1 * A;
+            const rightX = b.right - 0.1 * A;
+            ctx.fillStyle = '#303633';
+            for (const x of [leftX, rightX])
+                rows(['.####.', '######', '######', '.####.', '..##..'], x - 3 * u, earY - 2.2 * u, u);
+            ctx.fillStyle = '#f4f4ef';
+            for (const x of [leftX, rightX])
+                rows(['..##..', '.####.', '#####.', '.###..', '..#...'], x - 2.5 * u, earY - 1.7 * u, u);
+            const wire = U * 0.8;
+            const joinY = Math.min(eyeY + 6 * A, b.bottom + 0.3 * A);
+            const ends = [
+                { x: b.left + 0.45 * A },
+                { x: b.right - 0.45 * A },
+            ];
+            // Two stepped branches leave the earbuds, meet under the face, and trail down.
+            const drawCords = (width) => {
+                const branchY = joinY - 1.2 * A;
+                for (const end of ends) {
+                    const startY = earY + 2.8 * u;
+                    rect(end.x - width / 2, startY, width, branchY - startY + width);
+                    const steps = Math.max(2, Math.ceil(Math.abs(ax - end.x) / width));
+                    for (let i = 0; i <= steps; i++) {
+                        const t = i / steps;
+                        const x = end.x + (ax - end.x) * t;
+                        const y = branchY + (joinY - branchY) * t;
+                        rect(x - width / 2, y - width / 2, width, width);
+                    }
+                }
+                rect(ax - width / 2, joinY, width, 1.4 * A);
+            };
+            ctx.fillStyle = '#303633';
+            drawCords(wire * 1.25);
+            ctx.fillStyle = '#f4f4ef';
+            drawCords(wire * 0.85);
             break;
         }
         case 'glasses': {

@@ -26,7 +26,11 @@ const CELLS = [
   { label: 'Tuthill Design: beret', mood: 'idle', name: 'Tuthill Design' },
   { label: 'Studio C: headphones', mood: 'idle', name: 'Studio C' },
   { label: 'S2P Manager: glasses', mood: 'idle', name: 'S2P Manager' },
-  { label: 'Others: antenna, sprout or bow', mood: 'idle', name: 'Zed' },
+  { label: 'Other bots: no default accessory', mood: 'idle', name: 'Zed' },
+  { label: 'Custom: antenna', mood: 'idle', name: 'Custom antenna', accessory: 'antenna' },
+  { label: 'Custom: sprout', mood: 'idle', name: 'Custom sprout', accessory: 'sprout' },
+  { label: 'Custom: bow', mood: 'idle', name: 'Custom bow', accessory: 'bow' },
+  { label: 'Custom: white earbuds', mood: 'idle', name: 'Custom earbuds', accessory: 'earbuds' },
 ];
 const SHAPES = ['blob', 'capsule', 'cloud', 'round', 'triangle', 'squircle', 'hexagon'];
 const COLORS = ['#f08a24', '#2f9e6e', '#e8483f', '#e44f67', '#5b8def', '#9b6bd6', '#d1a62b'];
@@ -68,6 +72,7 @@ function frame(now) {
       work: a.work, stress: a.stress || 0, relief: !!a.relief, context: a.context ?? null,
       queued: a.queued ? Math.max(1, a.queued - (a.chew ? Math.floor(now / 2500) % 4 : 0)) : 0,
       chewing: !!a.chew && now % 2500 < 800,
+      accessory: a.accessory,
     });
     if (a.minis) {
       const baseY = H - 20;
