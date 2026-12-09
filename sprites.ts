@@ -950,14 +950,14 @@ export function drawAccessory(ctx: CanvasRenderingContext2D, kind: Accessory, b:
       break;
     }
     case 'glasses': {
-      // Round lenses on whole grid cells, touching at the bridge, with short arms at the sides.
+      // Rectangular lenses on whole grid cells, touching at the bridge, with short arms at the sides.
       const g = (PIXEL * k) / 2;
       const cx = Math.round(ax / g) * g;
       const cy = Math.round(eyeY / g) * g;
-      const LENS = ['..###..', '.#...#.', '#.....#', '#.....#', '#.....#', '.#...#.', '..###..'];
+      const LENS = ['#######', '#.....#', '#.....#', '#.....#', '#######'];
       ctx.fillStyle = INK;
-      rows(LENS, cx - 7 * g, cy - 3.5 * g, g);
-      rows(LENS, cx, cy - 3.5 * g, g);
+      rows(LENS, cx - 7 * g, cy - 2.5 * g, g);
+      rows(LENS, cx, cy - 2.5 * g, g);
       rect(cx - 8 * g, cy - 1.5 * g, g, g);
       rect(cx + 7 * g, cy - 1.5 * g, g, g);
       break;
