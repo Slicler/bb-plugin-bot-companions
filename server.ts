@@ -24,13 +24,18 @@ export const rpcContract = defineRpcContract({
       queued: z.number(),
       /** How the newest finished turn ended. */
       turn: turnEnd,
+      /** A demo animation set from the CLI (demo), shown while the thread is working. */
+      demo: z.string().nullable(),
     }),
   },
+  /** Play one animation on the companions for a few seconds (for demos): `bb plugin rpc call bot-companions demo`. */
+  demo: { input: z.object({ mood: z.string().nullable(), seconds: z.number().optional() }), output: z.object({ ok: z.boolean() }) },
   bots: { input: z.object({}), output: z.array(friend) },
 });
 const KIND: Record<string, Exclude<z.infer<typeof work>, 'none'>> = { commandExecution: 'run', fileRead: 'read', search: 'search', webSearch: 'web', fileChange: 'edit', toolCall: 'tool', imageGeneration: 'tool' };
 export type Bot = z.infer<typeof bot>;
 export default function plugin(bb: BbPluginApi) {
+  let demo: { mood: string; until: number } | null = null;
   type Registry = { bots: Bot[]; threadBindings: { threadId: string; botId: string }[]; projectOwners?: { projectId: string; botId: string }[] };
   let cached: Registry | null = null, expires = 0;
   let pending: Promise<Registry> | null = null;
@@ -85,10 +90,13 @@ export default function plugin(bb: BbPluginApi) {
     } catch {
       // Queue unavailable: no blocks to show.
     }
-    return { kind, failed, context, queued, turn };
+    return { kind, failed, context, queued, turn, demo: demo && Date.now() < demo.until ? demo.mood : null };
   };
   const friends = async () => (await read()).bots.map(b => ({ id: b.id, name: b.name, color: b.avatar.color, shape: b.avatar.shape, mainThreadId: b.mainThreadId }));
-  bb.rpc.register(rpcContract, { activity: ({threadId}) => activity(threadId), bots: () => friends(), owner: async ({threadId,projectId}) => {
+  bb.rpc.register(rpcContract, { demo: async ({ mood, seconds }) => {
+    demo = mood ? { mood, until: Date.now() + (seconds ?? 6) * 1000 } : null;
+    return { ok: true };
+  }, activity: ({threadId}) => activity(threadId), bots: () => friends(), owner: async ({threadId,projectId}) => {
     const r = await read();
     const id = r.threadBindings.find(b=>b.threadId===threadId)?.botId
       ?? r.bots.find(b=>b.mainThreadId===threadId)?.id

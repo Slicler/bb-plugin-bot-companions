@@ -538,7 +538,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     // What the agent is doing (running, reading, searching...), asked of the
     // backend about once a second and only while the chat is working.
     let work: { kind: Work | null; until: number } = { kind: null, until: 0 };
-    const live = { failed: 0, context: null as number | null, queued: 0 };
+    const live = { failed: 0, context: null as number | null, queued: 0, demo: null as string | null };
     let outcome: { at: number; turn: 'ok' | 'failed' | 'interrupted' | 'none' } | null = null;
     let asking = false;
     const askWork = () => {
@@ -549,6 +549,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
           asking = false;
           live.failed = v.failed;
           live.queued = v.queued;
+          live.demo = v.demo;
           if (v.context !== null) live.context = v.context;
           if (v.kind !== 'none') work = { kind: v.kind, until: performance.now() + 1100 };
         },
@@ -603,6 +604,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     let gearKind: string | null = null;
     let gearPose: GearPose | null = null;
     let nextFetch = 0;
+    let knockAt = -Infinity;
     let lastChoreSince = -1;
     let choreAnchorX = 0;
     let buildCycle = -1;
@@ -735,7 +737,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         }
         // localStorage 'bc-debug-mood' forces a mood, for screenshots and testing.
         try {
-          forced = localStorage.getItem('bc-debug-mood');
+          forced = localStorage.getItem('bc-debug-mood') ?? (busy.current ? live.demo : null);
           // 'tour' plays every antic in turn, 4.5 s each (for demos and recordings).
           if (forced === 'tour') forced = TOUR[Math.floor(performance.now() / 4500) % TOUR.length];
         } catch {
@@ -1072,6 +1074,14 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       if (forced === 'bulb' && now > bulbUntil + 700) bulbUntil = now + 1500;
       if (forced === 'hearts') heartsUntil = now + 500;
       if (forced === 'dizzy') dizzyUntil = now + 500;
+      // Demo: a hard toss that knocks the accessory off, then the fetch.
+      if (forced === 'knock' && gear && gear.mode === 'on' && body.grounded && now - knockAt > 9000) {
+        knockAt = now;
+        const dir = Math.random() < 0.5 ? -1 : 1;
+        body.impulse(dir * 160 * k, -520 * k);
+        gear.knock(dir * 300 * k, -400 * k, k);
+        dizzyUntil = now + 2600;
+      }
       if (forced === 'stretch' && now > wakeUntil + 900) wakeUntil = now + 1400;
       if (forced === 'sweat') live.context = 0.9;
       const stretch = now < wakeUntil && !still ? Math.sin(Math.PI * Math.min(1, (1400 - (wakeUntil - now)) / 1400)) : 0;
