@@ -1,6 +1,6 @@
 import type { Bot, Work } from './server';
 import type { Drop, SoftBody } from './softbody';
-import { affine, shadeOf, withAlpha, type LayerOptions } from './grid';
+import { affine, withAlpha, type LayerOptions } from './grid';
 import type { Bit, Box, GearPose } from './fx';
 export const SIZE=112.5;
 const BODY_UNIT_PX=9.375; // Original 6.25-unit silhouette × 1.5, independent of block pitch.
@@ -56,7 +56,7 @@ export function restParticles(shape: string, spacing: number, k = 1): { x: numbe
  * always made of the same square blocks and its edge crawls cell by cell as
  * it moves and deforms, like liquid pixels.
  */
-export function drawBody(ctx: CanvasRenderingContext2D, body: SoftBody, color: string, solids: { left: number; top: number; right: number; bottom: number }[] = []) {
+export function drawBody(ctx: CanvasRenderingContext2D, body: SoftBody, color: string, solids: { left: number; top: number; right: number; bottom: number }[] = [], stretch = 0) {
   const cell = PIXEL * view.k;
   const R = body.spacing * 1.35;
   const R2 = R * R;
@@ -129,6 +129,17 @@ export function drawBody(ctx: CanvasRenderingContext2D, body: SoftBody, color: s
   }
   body.cells = now;
   ctx.fill();
+  if (stretch > 0.05) {
+    // The wake-up stretch narrows the body; the arms share that same transform.
+    const outline = armOutline(body);
+    const bounds = body.bbox();
+    const height = bounds.bottom - bounds.top;
+    const y = bounds.top + height * 0.64;
+    for (const side of [-1, 1]) {
+      const shoulder = outline.edge(side, y);
+      outline.draw(ctx, side, y, shoulder.x + side * cell, y - stretch * height * 0.45);
+    }
+  }
 }
 
 /** Shed bits: full cells while fresh, then crumbling into smaller pieces. */
@@ -251,7 +262,6 @@ export interface FaceState {
   busySince?: number; // when the current busywork started
   busySide?: 1 | -1; // which side of the bot has room for it
   dizzy?: boolean; // after a hard throw
-  stretch?: number; // 0..1 waking stretch
   sleepy?: number; // 0..1 puddle nap
   wheee?: boolean; // airborne after a throw or drop
   grin?: boolean; // just landed from one
@@ -385,6 +395,18 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
     dy += (gy / l) * reach * U;
   }
 
+  // Everything around the face goes on the body's block grid (see grid.ts).
+  const over = pickOverhead(face);
+  const fade = fadeState(body, over, face.now);
+  const eyeY0 = at.y + lift - 2 * k;
+  const eyeX0 = 12 * ek * wide;
+  const squash = { sx: clampN(Math.hypot(f.a, f.c), 0.7, 1.5), sy: clampN(Math.hypot(f.b, f.d), 0.7, 1.8) };
+  face = { ...face, squash };
+  drawExtras(ctx, bot, body, { ...face, overhead: null }, U, k, at.x, eyeY0, eyeX0, 'rest', over);
+  // One thing overhead: the old one crumbles away block by block, then the new one forms.
+  if (fade.prev && fade.prevAlpha > 0) drawOverhead(ctx, bot, body, { ...face, overhead: fade.prev }, U, k, at.x, eyeY0, eyeX0, fade.prevAlpha);
+  if (over && fade.alpha > 0) drawOverhead(ctx, bot, body, { ...face, overhead: over }, U, k, at.x, eyeY0, eyeX0, fade.alpha);
+
   ctx.fillStyle = '#101713';
   const rows = EYES[eyes] ?? EYES.dot;
   const own = EYES[eyes + '-r'];
@@ -424,17 +446,6 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
   if (face.handoff) mouth = 'closed';
   if (mouth) pattern(MOUTHS[mouth], at.x + dx * 0.4, at.y + lift + 11 * k + dy * 0.3);
 
-  // Everything around the face goes on the body's block grid (see grid.ts).
-  const over = pickOverhead(face);
-  const fade = fadeState(body, over, face.now);
-  const eyeY0 = at.y + lift - 2 * k;
-  const eyeX0 = 12 * ek * wide;
-  const squash = { sx: clampN(Math.hypot(f.a, f.c), 0.7, 1.5), sy: clampN(Math.hypot(f.b, f.d), 0.7, 1.8) };
-  face = { ...face, squash };
-  drawExtras(ctx, bot, body, { ...face, overhead: null }, U, k, at.x, eyeY0, eyeX0, 'rest', over);
-  // One thing overhead: the old one crumbles away block by block, then the new one forms.
-  if (fade.prev && fade.prevAlpha > 0) drawOverhead(ctx, bot, body, { ...face, overhead: fade.prev }, U, k, at.x, eyeY0, eyeX0, fade.prevAlpha);
-  if (over && fade.alpha > 0) drawOverhead(ctx, bot, body, { ...face, overhead: over }, U, k, at.x, eyeY0, eyeX0, fade.alpha);
   drawGear(ctx, bot, body, face, U, k, at.x, eyeY0, eyeX0);
 }
 
@@ -535,7 +546,7 @@ function drawOverhead(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, f
   const over = face.overhead;
   if (!over) return;
   if (over === 'busy') {
-    if (face.busy) drawBusy(ctx, face.busy, body.bbox(), bot.avatar.color, themeInk(), U, k, ax, eyeY, face.now, face.now - (face.busySince ?? face.now), face.busySide ?? 1, face, alpha);
+    if (face.busy) drawBusy(ctx, face.busy, body, bot.avatar.color, themeInk(), U, k, ax, eyeY, face.now, face.now - (face.busySince ?? face.now), face.busySide ?? 1, face, alpha);
     return;
   }
   // Overhead things hang on a soft spring above the head (fx.ts Floater).
@@ -805,17 +816,15 @@ function drawExtras(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, fac
   }
 
   // Arms grow out of the body itself: full blocks, the body's own colour.
-  const st = face.stretch ?? 0;
-  if (st > 0.05 || over === 'scratch')
+  if (over === 'scratch') {
+    const outline = armOutline(body);
+    const shoulderY = b.top + (b.bottom - b.top) * 0.64;
+    const temple = outline.edge(1, eyeY - full);
     inLayer(ctx, { cell: full, shade: false }, () => {
       ctx.fillStyle = color;
-      if (st > 0.05) {
-        const lift = st * (b.bottom - b.top) * 0.55;
-        rect(b.left - full * 0.9, b.top + (b.bottom - b.top) * 0.45 - lift, full, full * 1.2);
-        rect(b.right - full * 0.1, b.top + (b.bottom - b.top) * 0.45 - lift, full, full * 1.2);
-      }
-      if (over === 'scratch') rect(b.right - full * 1.6 + (Math.floor(now / 70) % 2) * full * 0.5, b.top - full * 0.8, full, full);
+      outline.draw(ctx, 1, shoulderY, temple.x, temple.y - (Math.floor(now / 140) % 2) * full);
     });
+  }
 
   // Sweat: real drops flick off the forehead (fx.ts Bits), while commands keep
   // failing or the context window fills up.
@@ -870,6 +879,49 @@ function drawExtras(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, fac
       }
     });
 
+}
+
+// Use the occupied sprite cells, including their outer half-block, rather than
+// the particle bounds. A triangle and a cloud have different edges at each row.
+function armOutline(body: SoftBody) {
+  const cell = PIXEL * view.k;
+  const rows = new Map<number, { left: number; right: number }>();
+  for (const key of body.cells) {
+    const row = Math.round(key / 100003);
+    const col = key - row * 100003;
+    const limits = rows.get(row);
+    if (limits) {
+      limits.left = Math.min(limits.left, col);
+      limits.right = Math.max(limits.right, col);
+    } else rows.set(row, { left: col, right: col });
+  }
+  const edge = (side: number, y: number) => {
+    const row = Math.floor(y / cell);
+    let nearest = rows.get(row);
+    if (!nearest) {
+      let distance = Infinity;
+      for (const [other, limits] of rows) {
+        if (Math.abs(other - row) >= distance) continue;
+        distance = Math.abs(other - row);
+        nearest = limits;
+      }
+    }
+    const col = nearest ? (side > 0 ? nearest.right + 1 : nearest.left - 1) : Math.floor(body.center.x / cell);
+    return { x: (col + 0.5) * cell, y: (row + 0.5) * cell };
+  };
+  const draw = (ctx: CanvasRenderingContext2D, side: number, startY: number, toX: number, toY: number, progress = 1) => {
+    const start = edge(side, startY);
+    const dx = (toX - start.x) * progress;
+    const dy = (toY - start.y) * progress;
+    const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / (cell * 0.45)));
+    for (let i = 0; i <= steps; i++) {
+      const row = edge(side, start.y + dy * i / steps);
+      const x = start.x + dx * i / steps;
+      const outside = side > 0 ? Math.max(row.x, x) : Math.min(row.x, x);
+      ctx.fillRect(Math.floor(outside / cell) * cell, row.y - cell / 2, cell, cell);
+    }
+  };
+  return { edge, draw };
 }
 
 /** The accessory goes on last, so arms and props never paint over it. */
@@ -1037,7 +1089,9 @@ export function drawMini(ctx: CanvasRenderingContext2D, x: number, baseY: number
 
 // ── Busywork ────────────────────────────────────────────────────────────
 // Little jobs the bot does beside itself while a long command runs.
-function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, b: { left: number; top: number; right: number; bottom: number }, color: string, ink: string, U0: number, k0: number, ax: number, eyeY: number, now: number, t: number, side: 1 | -1, face: FaceState, alpha: number) {
+function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, body: SoftBody, color: string, ink: string, U0: number, k0: number, ax: number, eyeY: number, now: number, t: number, side: 1 | -1, face: FaceState, alpha: number) {
+  const b = body.bbox();
+  const outline = armOutline(body);
   const { rect, rows } = kit(ctx);
   const U = U0 * 1.4; // props read better a little larger than the face pixels
   const k = k0 * 1.4;
@@ -1053,11 +1107,8 @@ function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, b: { left: number; 
   // Arms grow out of the body's side: they are drawn as body blocks, after the props.
   const grow = ease(clamp(t / 350));
   const arms: [number, number, number, number][] = [];
-  const edge = (s: number, f: number) => ({ x: s > 0 ? b.right - full * 0.7 : b.left + full * 0.7, y: b.top + f * H });
-  const arm = (s: number, f: number, x: number, y: number) => {
-    const e = edge(s, f);
-    arms.push([e.x, e.y, e.x + (x - e.x) * grow, e.y + (y - e.y) * grow]);
-  };
+  const edge = (s: number, f: number) => outline.edge(s, b.top + f * H);
+  const arm = (s: number, f: number, x: number, y: number) => arms.push([s, b.top + f * H, x, y]);
   const boxes = face.boxes ?? [];
   const sq = face.squash ?? { sx: 1, sy: 1 };
 
@@ -1137,7 +1188,7 @@ function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, b: { left: number; 
     const kx2 = Math.min(1.12, Math.max(0.9, sq.sx));
     inLayer(ctx, { xf: affine(ax, b.bottom, 0, kx2, 1), alpha, seed: 9 }, () => {
       const kx = Math.round(ax / g) * g - 7.5 * g;
-      const ky = b.bottom - 5 * g;
+      const ky = Math.max(b.bottom - 4 * g, eyeY + 2.5 * g);
       ctx.fillStyle = '#d4dcd6';
       rect(kx, ky, 15 * g, 5 * g);
       const tick = Math.floor(now / 95);
@@ -1147,17 +1198,17 @@ function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, b: { left: number; 
           const hit = (tick * 7 + r * 11 + c * 5) % 13 === 0; // a key goes down
           if (!hit) rect(kx + (1 + c * 2) * g, ky + (1 + r * 2) * g, g, g);
         }
-      // In front of the body, so the hands are a shade darker to show against it.
-      const tap = tick % 2;
-      ctx.fillStyle = shadeOf(color, 0.8);
-      rect(kx + 2 * g, ky - (tap ? 3 : 2) * g, 2 * g, 2 * g);
-      rect(kx + 11 * g, ky - (tap ? 2 : 3) * g, 2 * g, 2 * g);
+      // Tap the outside keys from the two lower corners.
+      for (const s of [-1, 1]) {
+        const tap = (tick + Number(s > 0)) % 2;
+        arm(s, 0.76, ax + s * 7 * g * kx2, ky + (tap ? 1 : -1) * g);
+      }
     });
   }
 
   if (arms.length)
     inLayer(ctx, { cell: full, shade: false, alpha }, () => {
       ctx.fillStyle = color;
-      for (const [x1, y1, x2, y2] of arms) line(x1, y1, x2, y2, full * 0.9);
+      for (const [side, y, x2, y2] of arms) outline.draw(ctx, side, y, x2, y2, grow);
     });
 }

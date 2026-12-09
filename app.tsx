@@ -1285,12 +1285,12 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         // Peek-a-boo sinks into whatever it stands on: the message box or the floor.
         const clipY = sink > 0 ? box0.bottom : null;
         if (warped) rec.setWarp({ ox: cx, oy: box0.bottom, sx, sy, dx: 0, dy: sink }, clipY);
-        drawBody(r, body, bot.avatar.color, stage.solids);
+        drawBody(r, body, bot.avatar.color, stage.solids, stretch);
         // The face moves with the body but keeps its shape.
         if (warped) rec.setWarp({ ox: 0, oy: 0, sx: 1, sy: 1, dx: 0, dy: (box0.bottom + (body.center.y - box0.bottom) * sy + sink) - body.center.y }, clipY);
         const gaze = handoff ? look ?? { x: cx, y: box0.top - 60 * k } : mood === 'watching' ? caret : look;
         drawFace(r, bot, body, { handoff, mood: handoff ? 'idle' : mood, expr: handoff ? 'base' : now < blinkUntil && mood !== 'held' ? 'blink' : expr, gaze, talk: Math.min(1, talk), now, work: mood === 'working' ? work.kind : null, stress, relief: now < reliefUntil, context: live.context, queued: live.queued, chewing: now < chewUntil, waking: now < wakeUntil, accessory,
-          wheee, grin: now < grinUntil && !still, humming: !still && ((isBusy && !pending && now - grewAt < 2500) || forced === 'talking'), bubble: gum, bulb: now < bulbUntil, hearts: now < heartsUntil && !still, busy: still ? null : chore, busySince, busySide: choreSide, gear: gearPose, float: floater.offset, boxes: boxes.list, busyReach, emit: (kind, x, y, vx, vy, c) => !still && bits.emit(kind, x, y, vx, vy, c), dizzy: now < dizzyUntil && mood !== 'needs', stretch, sleepy: puddle });
+          wheee, grin: now < grinUntil && !still, humming: !still && ((isBusy && !pending && now - grewAt < 2500) || forced === 'talking'), bubble: gum, bulb: now < bulbUntil, hearts: now < heartsUntil && !still, busy: still ? null : chore, busySince, busySide: choreSide, gear: gearPose, float: floater.offset, boxes: boxes.list, busyReach, emit: (kind, x, y, vx, vy, c) => !still && bits.emit(kind, x, y, vx, vy, c), dizzy: now < dizzyUntil && mood !== 'needs', sleepy: puddle });
         rec.setWarp(null);
         drawBits(r, bits.list);
         // Visitors walk in from the right; this chat's own sub-threads stand on the left.
