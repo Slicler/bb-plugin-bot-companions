@@ -419,6 +419,7 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
   // One thing overhead: the old one crumbles away block by block, then the new one forms.
   if (fade.prev && fade.prevAlpha > 0) drawOverhead(ctx, bot, body, { ...face, overhead: fade.prev }, U, k, at.x, eyeY0, eyeX0, fade.prevAlpha);
   if (over && fade.alpha > 0) drawOverhead(ctx, bot, body, { ...face, overhead: over }, U, k, at.x, eyeY0, eyeX0, fade.alpha);
+  drawGear(ctx, bot, body, face, U, k, at.x, eyeY0, eyeX0);
 }
 
 // ── Grid layers, fades and timing ───────────────────────────────────────
@@ -502,8 +503,8 @@ export function drawBoxes(ctx: CanvasRenderingContext2D, boxes: Box[]) {
 
 /** Sizes of the busywork props, shared with the app's physics. */
 export function choreSize(k0: number) {
-  const U = 3.125 * k0 * 1.4;
-  return { anvil: { w: 6 * U, h: 3 * U }, post: { w: 2.6 * U, h: 5 * U }, block: 3 * U };
+  const g = (PIXEL * k0) / 2; // whole grid cells, so the blocks stay crisp
+  return { anvil: { w: 8 * g, h: 4 * g }, post: { w: 3 * g, h: 8 * g }, block: 4 * g };
 }
 
 function drawOverhead(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, face: FaceState, U: number, k: number, ax: number, eyeY: number, eyeX: number, alpha: number) {
@@ -519,22 +520,23 @@ function drawOverhead(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, f
     drawExtras(ctx, bot, body, face, U, k, ax, eyeY, eyeX, 'over', over);
     const top = body.bbox().top;
     const prop: Prop | null = over === 'work' ? face.work ?? null : over === 'ask' ? 'ask' : over === 'check' ? 'check' : over === 'sleep' ? 'sleep' : null;
-    if (prop) drawWork(ctx, prop, ax + 52 * k, top - 44 * k, U * 2, face.now);
+    const g = (PIXEL * view.k) / 2;
+    if (prop) drawWork(ctx, prop, ax + 56 * k, top - 50 * k, g * 2, face.now);
     // Thinking: a trail of blocks rising to three dots that fill in, floating free.
     if (over === 'thought') {
       const { rows } = kit(ctx);
       const centred = (r: string[], cx: number, cy: number, u: number) => rows(r, cx - (r[0].length * u) / 2, cy - (r.length * u) / 2, u);
-      const C = U * 1.5;
+      const C = g;
       const ink = themeInk();
       ctx.fillStyle = withAlpha(ink, 0.6);
-      centred(['#'], ax + 12 * k, top - 6 * k, U);
-      centred(['##', '##'], ax + 20 * k, top - 15 * k, U);
+      centred(['#'], ax + 12 * k, top - 6 * k, g);
+      centred(['##', '##'], ax + 20 * k, top - 16 * k, g);
       const bx = ax + 44 * k;
       const by = top - 34 * k;
       const step = Math.floor(face.now / 420) % 4;
       for (let i = 0; i < 3; i++) {
         ctx.fillStyle = withAlpha(ink, i < step ? 0.95 : 0.3);
-        centred(['##', '##'], bx - 3 * C + i * 3 * C, by, C * 0.75);
+        centred(['##', '##'], bx - 4 * C + i * 4 * C, by, C);
       }
     }
   });
@@ -699,6 +701,7 @@ function drawExtras(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, fac
   const fo = face.float ?? { x: 0, y: 0 };
   const RAIN = '#a9cfe0';
 
+  const g = (PIXEL * view.k) / 2; // one grid cell: half a body block
   if (pass === 'over') {
     // Humming: notes rise off the right of the head while a reply streams in.
     if (over === 'notes') {
@@ -706,19 +709,19 @@ function drawExtras(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, fac
         const f = cycle(1500, i, 3);
         ctx.globalAlpha = hump(f) * 0.95;
         ctx.fillStyle = ink;
-        rows(['.##', '.#.', '.#.', '##.'], ax + (28 + f * 26 + i * 3) * k, b.top - 4 * k - f * 40 * k, U);
+        rows(['.##', '.#.', '.#.', '##.'], ax + (28 + f * 26 + i * 3) * k, b.top - 4 * k - f * 44 * k, g);
       }
       ctx.globalAlpha = 1;
     }
     // Lightbulb: flickers on overhead when it has the answer.
     if (over === 'bulb') {
       const on = Math.floor(now / 90) % 7 !== 2;
-      const bx = ax - 2.5 * U * 1.3;
-      const by = b.top - 46 * k;
+      const bx = ax - 3.5 * g;
+      const by = b.top - 56 * k;
       ctx.fillStyle = on ? '#f7e69a' : 'rgba(236, 242, 237, 0.45)';
-      rows(['.###.', '#####', '#####', '.###.'], bx, by, U * 1.3);
+      rows(['..###..', '.#####.', '#######', '#######', '#######', '.#####.', '..###..'], bx, by, g);
       ctx.fillStyle = ink;
-      rows(['.###.', '.###.'], bx, by + U * 1.3 * 4, U * 1.3);
+      rows(['..###..', '..###..'], bx, by + 7 * g, g);
     }
     // Heart eyes come with a few hearts floating up.
     if (over === 'hearts') {
@@ -726,7 +729,7 @@ function drawExtras(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, fac
         const f = cycle(1800, i, 4);
         ctx.globalAlpha = hump(f);
         ctx.fillStyle = '#efa3b8';
-        rows(['##.##', '#####', '.###.', '..#..'], ax + (-40 + i * 22 + Math.sin(f * 8 + i) * 4) * k, b.top - 10 * k - f * 56 * k, U * 1.1);
+        rows(['##.##', '#####', '#####', '.###.', '..#..'], ax + (-42 + i * 24 + Math.sin(f * 8 + i) * 4) * k, b.top - 12 * k - f * 56 * k, g);
       }
       ctx.globalAlpha = 1;
     }
@@ -735,20 +738,20 @@ function drawExtras(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, fac
       for (let i = 0; i < 3; i++) {
         const a = now / 260 + i * 2.1;
         ctx.fillStyle = '#f7e69a';
-        rows(['.#.', '###', '.#.'], ax + Math.cos(a) * 30 * k - U, b.top - 2 * k + Math.sin(a) * 7 * k - U, U);
+        rows(['.#.', '###', '.#.'], ax + Math.cos(a) * 32 * k - 1.5 * g, b.top - 2 * k + Math.sin(a) * 7 * k - 1.5 * g, g);
       }
     }
     // A question mark when a turn fails (the scratching hand is part of the body).
     if (over === 'scratch') {
       ctx.fillStyle = ink;
-      rows(['.###.', '#...#', '...#.', '..#..', '.....', '..#..'], ax - 2.5 * U, b.top - 42 * k, U);
+      rows(['.###.', '#...#', '...#.', '..#..', '..#..', '.....', '..#..'], ax - 5 * g, b.top - 64 * k, 2 * g);
     }
     // A rain cloud after a few failures in a row; its rain really falls (fx.ts Bits).
     if (over === 'rain') {
-      const cy = b.top - 52 * k;
+      const cy = b.top - 56 * k;
       ctx.fillStyle = '#8b979d';
-      rows(['..###.###..', '.#########.', '###########', '.#########.'], ax - 5.5 * U * 1.8, cy, U * 1.8);
-      if (face.emit && every('rain', 110, now)) face.emit('drop', ax + fo.x + (Math.random() * 52 - 26) * k, cy + fo.y + U * 7.6, 0, 40 * k, RAIN);
+      rows(['...###.###...', '..#########..', '.###########.', '#############', '.###########.'], ax - 6.5 * g, cy, g);
+      if (face.emit && every('rain', 110, now)) face.emit('drop', ax + fo.x + (Math.random() * 44 - 22) * k, cy + fo.y + 6 * g, 0, 40 * k, RAIN);
     }
     return;
   }
@@ -812,7 +815,7 @@ function drawExtras(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, fac
         const y = eyeY + Math.sin(a) * r * 0.8;
         const big = (Math.floor(now / 160) + i) % 3 !== 0;
         ctx.fillStyle = '#f3e3a0';
-        rows(big ? ['.#.', '###', '.#.'] : ['#'], x - U * 1.35, y - U * 1.35, U);
+        rows(big ? ['.#.', '###', '.#.'] : ['#'], x - 1.5 * g, y - 1.5 * g, g);
       }
     });
 
@@ -836,20 +839,28 @@ function drawExtras(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, fac
     inLayer(ctx, {}, () => {
       for (let i = 0; i < queued; i++) {
         const bob = Math.abs(Math.sin(now / 260 + i * 0.9)) * U * 0.9;
-        const x = b.right + 10 * k + i * (U * 3);
-        const y = b.bottom - U * 2.4 - bob;
+        const x = b.right + 10 * k + i * 3 * g;
+        const y = b.bottom - 2 * g - bob;
         ctx.fillStyle = PAPER;
-        rect(x, y, U * 2.4, U * 2.4);
+        rect(x, y, 2 * g, 2 * g);
       }
     });
 
-  // Signature accessory: rides the body on a spring, or lies where it was knocked.
+}
+
+/** The accessory goes on last, so arms and props never paint over it. */
+function drawGear(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, face: FaceState, U: number, k: number, ax: number, eyeY: number, eyeX: number) {
+  const b = body.bbox();
+  const now = face.now;
+  // Rides the body on a spring, or lies where it was knocked. Things worn on the face
+  // only shift with it (no tilt or squash), so their thin frames stay crisp.
   const kind = accessoryFor(bot, face.accessory);
   if (!kind) return;
-  const g = face.gear;
+  const gp = face.gear;
   const pv = gearPivot(bot, kind, body);
-  const xf = g ? affine(pv.x, pv.y, g.angle, g.sx, g.sy, g.x - pv.x, g.y - pv.y) : null;
-  inLayer(ctx, { xf, alpha: g?.alpha ?? 1, seed: 17 }, () => drawAccessory(ctx, kind, b, ax, eyeY, eyeX, U, k, now));
+  const onFace = gearHang(kind) === 'face';
+  const xf = !gp ? null : onFace ? { ox: 0, oy: 0, a: 1, b: 0, c: 0, d: 1, tx: gp.x - pv.x, ty: gp.y - pv.y } : affine(pv.x, pv.y, gp.angle, gp.sx, gp.sy, gp.x - pv.x, gp.y - pv.y);
+  inLayer(ctx, { xf, alpha: gp?.alpha ?? 1, seed: 17, shade: !onFace }, () => drawAccessory(ctx, kind, b, ax, eyeY, eyeX, U, k, now));
 }
 let gumPopAt = 0;
 
@@ -939,10 +950,16 @@ export function drawAccessory(ctx: CanvasRenderingContext2D, kind: Accessory, b:
       break;
     }
     case 'glasses': {
-      const u = U * 1.05;
+      // Round lenses on whole grid cells, touching at the bridge, with short arms at the sides.
+      const g = (PIXEL * k) / 2;
+      const cx = Math.round(ax / g) * g;
+      const cy = Math.round(eyeY / g) * g;
+      const LENS = ['..###..', '.#...#.', '#.....#', '#.....#', '#.....#', '.#...#.', '..###..'];
       ctx.fillStyle = INK;
-      for (const sx of [-1, 1]) rows(['#######', '#.....#', '#.....#', '#######'], ax + sx * eyeX - 3.5 * u, eyeY - 2 * u, u);
-      rect(ax - eyeX + 3.5 * u, eyeY - 1.2 * u, 2 * eyeX - 7 * u, u * 0.8);
+      rows(LENS, cx - 7 * g, cy - 3.5 * g, g);
+      rows(LENS, cx, cy - 3.5 * g, g);
+      rect(cx - 8 * g, cy - 1.5 * g, g, g);
+      rect(cx + 7 * g, cy - 1.5 * g, g, g);
       break;
     }
     case 'antenna':
@@ -961,12 +978,15 @@ export function drawAccessory(ctx: CanvasRenderingContext2D, kind: Accessory, b:
       break;
     case 'play': {
       // Shades with a glint, and a white play button on the body.
-      const u = U * 1.05;
+      const u = (PIXEL * k) / 2;
+      const sxL = Math.round(ax / u) * u;
+      const syL = Math.round(eyeY / u) * u;
       ctx.fillStyle = INK;
-      for (const sx of [-1, 1]) rows(['#######', '#######', '.#####.', '..###..'], ax + sx * eyeX - 3.5 * u, eyeY - 2 * u, u);
-      rect(ax - eyeX + 3.5 * u, eyeY - 1.6 * u, 2 * eyeX - 7 * u, u * 0.8);
+      rows(['#######', '#######', '.#####.', '..###..'], sxL - 7 * u, syL - 2 * u, u);
+      rows(['#######', '#######', '.#####.', '..###..'], sxL, syL - 2 * u, u);
       ctx.fillStyle = '#ffffff';
-      for (const sx of [-1, 1]) rect(ax + sx * eyeX - 2.5 * u, eyeY - 1.4 * u, u * 0.8, u * 0.8);
+      rect(sxL - 6 * u, syL - u, u, u);
+      rect(sxL + u, syL - u, u, u);
       // Play triangle under the shades, like the logo; it pulses gently.
       const room = b.bottom - (eyeY + 2.2 * u);
       const p = Math.max(U * 0.35, Math.min(U * 0.9, room / 7.6));
@@ -998,6 +1018,7 @@ function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, b: { left: number; 
   const U = U0 * 1.4; // props read better a little larger than the face pixels
   const k = k0 * 1.4;
   const full = PIXEL * view.k;
+  const g = full / 2; // every prop is drawn in whole grid cells
   const ease = (x: number) => x * x * (3 - 2 * x);
   const clamp = (x: number) => Math.max(0, Math.min(1, x));
   const line = (x1: number, y1: number, x2: number, y2: number, u: number) => {
@@ -1026,14 +1047,14 @@ function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, b: { left: number; 
       const f = (now % 700) / 700;
       const lift = (f < 0.72 ? ease(f / 0.72) : 1 - (f - 0.72) / 0.28) * 18 * k;
       const hx = blk.x - s * blk.w * 0.1;
-      const hy = top - U * 1.3 - lift;
+      const hy = top - 2 * g - lift;
       const e = edge(s, 0.55);
       const gx = e.x + (hx - e.x) * 0.6;
       const gy = e.y + (hy - e.y) * 0.6;
       ctx.fillStyle = ink;
-      line(gx, gy, hx, hy + U * 0.4, U * 0.8);
+      line(gx, gy, hx, hy, g);
       ctx.fillStyle = '#8e9a94';
-      rect(hx - 2 * U, hy - U * 0.6, 4 * U, 2.2 * U);
+      rows(['######', '#######', '######'], hx - 3 * g, hy - 1.5 * g, g);
       arm(s, 0.55, gx, gy);
       if (f > 0.72 && face.emit && every('hammer', 700, now - 0.72 * 700)) {
         for (let i = 0; i < 4; i++) face.emit('spark', hx + s * U, top - 1, (s * (40 + Math.random() * 140) - 30) * k0, -(160 + Math.random() * 180) * k0, '#f7e69a');
@@ -1048,19 +1069,20 @@ function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, b: { left: number; 
       if (!post || !post.grounded) return;
       const s = Math.sign(post.x - ax) || 1;
       const nx = post.x;
-      const ny = post.y - post.h / 2 - U * 1.6;
+      const ny = post.y - post.h / 2 - 3 * g;
       const f = (now % 1100) / 1100;
       const a = f < 0.75 ? -0.55 + ease(f / 0.75) * 0.9 : 0.35 - ((f - 0.75) / 0.25) * 0.9;
-      const L = 15 * k;
+      const L = 18 * k0;
       const ex = nx - s * Math.cos(a) * L;
       const ey = ny - Math.sin(a) * L;
+      // A hex nut that visibly turns, and a wrench with an open jaw around it.
       ctx.fillStyle = '#8e9a94';
-      rows(Math.floor(now / 1100) % 2 ? ['.##.', '####', '####', '.##.'] : ['####', '#..#', '#..#', '####'], nx - 2 * U, ny - 2 * U, U);
+      rows(Math.floor(now / 1100) % 2 ? ['..##..', '.####.', '######', '######', '.####.', '..##..'] : ['.####.', '######', '######', '######', '######', '.####.'], nx - 3 * g, ny - 3 * g, g);
       ctx.fillStyle = ink;
-      line(ex, ey, nx - s * 2 * U * Math.cos(a), ny - 2 * U * Math.sin(a), U);
+      line(ex, ey, nx - s * 3.5 * g * Math.cos(a), ny - 3.5 * g * Math.sin(a), 2 * g);
       if (f > 0.75 && f < 0.85) {
-        rect(nx + s * 3 * U, ny - 3 * U, U * 0.7, U * 0.7);
-        rect(nx + s * 4 * U, ny - U, U * 0.7, U * 0.7);
+        rect(nx + s * 4 * g, ny - 4 * g, g, g);
+        rect(nx + s * 5 * g, ny - g, g, g);
       }
       arm(s, 0.45, ex, ey);
     } else if (kind === 'pace') {
@@ -1070,42 +1092,42 @@ function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, b: { left: number; 
       // A long scroll unrolls downward as it reads, then rolls back up. It floats, so it trails a little.
       const fo = face.float ?? { x: 0, y: 0 };
       const p = (t % 4200) / 4200;
-      const len = (p < 0.85 ? ease(p / 0.85) : 1 - (p - 0.85) / 0.15) * 11 + 1;
-      const C = U * 1.1;
-      const sx = (side > 0 ? b.right + 6 * k : b.left - 6 * k - 7 * C) + fo.x * 0.5;
+      const len = Math.round((p < 0.85 ? ease(p / 0.85) : 1 - (p - 0.85) / 0.15) * 12) + 1;
+      const C = g;
+      const sx = (side > 0 ? b.right + 6 * k : b.left - 6 * k - 9 * C) + fo.x * 0.5;
       const sy = b.top - 4 * k + fo.y * 0.5;
       ctx.fillStyle = 'rgba(236, 242, 237, 0.94)';
-      rect(sx, sy, 7 * C, len * C);
-      ctx.fillStyle = 'rgba(16, 23, 19, 0.55)';
-      for (let r = 1; r < len - 1; r += 2) rect(sx + C, sy + r * C, (r * 7) % 4 === 3 ? 3 * C : 5 * C, C * 0.6);
-      ctx.fillStyle = '#c4cec8';
-      rect(sx - C * 0.5, sy - C, 8 * C, C * 1.4);
-      rect(sx - C * 0.5, sy + len * C - C * 0.4, 8 * C, C * 1.4);
-      arm(side, 0.4, side > 0 ? sx : sx + 7 * C, Math.min(sy + len * C, b.top + 0.6 * H));
+      rect(sx, sy, 9 * C, len * C);
+      ctx.fillStyle = 'rgba(16, 23, 19, 0.6)';
+      for (let r = 1; r < len - 1; r += 2) rect(sx + C, sy + r * C, (r * 7) % 4 === 3 ? 4 * C : 7 * C, C);
+      ctx.fillStyle = '#9aa7a0';
+      rect(sx - C, sy - 2 * C, 11 * C, 2 * C);
+      rect(sx - C, sy + len * C, 11 * C, 2 * C);
+      arm(side, 0.4, side > 0 ? sx : sx + 9 * C, Math.min(sy + len * C, b.top + 0.6 * H));
     }
   });
 
   if (kind === 'type') {
     // Typing: a tiny keyboard held in front, squashing with the body; the hands tap it.
-    inLayer(ctx, { xf: affine(ax, b.bottom, 0, sq.sx, 1 + (sq.sy - 1) * 0.5), alpha, seed: 9 }, () => {
-      const C = U * 1.05;
-      const kx = ax - 5.5 * C;
-      const ky = b.bottom - 3.6 * C;
+    // Squashes a little with the body, but stays close to whole cells so the keys read.
+    const kx2 = Math.min(1.12, Math.max(0.9, sq.sx));
+    inLayer(ctx, { xf: affine(ax, b.bottom, 0, kx2, 1), alpha, seed: 9 }, () => {
+      const kx = Math.round(ax / g) * g - 7.5 * g;
+      const ky = b.bottom - 5 * g;
       ctx.fillStyle = '#d4dcd6';
-      rect(kx - C * 0.5, ky - C * 0.5, 12 * C, 4 * C);
+      rect(kx, ky, 15 * g, 5 * g);
       const tick = Math.floor(now / 95);
-      ctx.fillStyle = 'rgba(16, 23, 19, 0.3)';
-      for (let r = 0; r < 3; r++)
-        for (let c = 0; c < 11; c++) {
-          if (r === 2 && (c < 3 || c > 7)) continue;
-          const hit = (tick * 7 + r * 11 + c * 5) % 23 === 0;
-          if (!hit) rect(kx + c * C + C * 0.15, ky + r * C + C * 0.15, C * 0.7, C * 0.7);
+      ctx.fillStyle = 'rgba(16, 23, 19, 0.35)';
+      for (let r = 0; r < 2; r++)
+        for (let c = 0; c < 7; c++) {
+          const hit = (tick * 7 + r * 11 + c * 5) % 13 === 0; // a key goes down
+          if (!hit) rect(kx + (1 + c * 2) * g, ky + (1 + r * 2) * g, g, g);
         }
       // In front of the body, so the hands are a shade darker to show against it.
       const tap = tick % 2;
       ctx.fillStyle = shadeOf(color, 0.8);
-      rect(kx + 2 * C, ky - (tap ? 1.6 : 0.9) * C, 2 * U0, 2 * U0);
-      rect(kx + 8 * C, ky - (tap ? 0.9 : 1.6) * C, 2 * U0, 2 * U0);
+      rect(kx + 2 * g, ky - (tap ? 3 : 2) * g, 2 * g, 2 * g);
+      rect(kx + 11 * g, ky - (tap ? 2 : 3) * g, 2 * g, 2 * g);
     });
   }
 
