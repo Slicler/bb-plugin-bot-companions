@@ -9,7 +9,9 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { definePluginApp, experimental_useSidebarThreads, useRpc } from '@get-bb/plugin-sdk/app';
 import type { Bot, Friend, Work, rpcContract } from './server';
-import { sprite, drawAccessory, accessoryFor, drawBody, drawDrops, drawFace, drawMini, restParticles, PIXEL, BUSY, screenScale, view, type AccessoryChoice, type Busy, type Expression, type Mood } from './sprites';
+import { GridLayer, type LayerOptions } from './grid';
+import { Bits, Boxes, Floater, Gear, type GearPose } from './fx';
+import { sprite, drawAccessory, accessoryFor, drawBits, drawBody, drawBoxes, drawDrops, drawFace, drawMini, choreSize, gearHang, gearPivot, restParticles, PASTEL, PIXEL, BUSY, screenScale, view, type AccessoryChoice, type Busy, type Expression, type Mood } from './sprites';
 import { SoftBody, type World } from './softbody';
 import './style.css';
 
@@ -57,6 +59,7 @@ class FrameRecorder {
     this.ops.length = 0;
     this.warp = null;
     this.clipY = null;
+    this.layer = null;
     this.scale = scale;
     this.left = this.top = Infinity;
     this.right = this.bottom = -Infinity;
@@ -65,24 +68,65 @@ class FrameRecorder {
     return { a: this.scale } as DOMMatrix;
   }
   set fillStyle(v: string) {
-    this.ops.push('s', v);
+    if (this.layer) this.layer.color = v;
+    else this.ops.push('s', v);
   }
   set globalAlpha(v: number) {
-    this.ops.push('a', v);
+    if (this.layer) this.layer.alpha = v;
+    else this.ops.push('a', v);
+  }
+  // Grid layers: everything drawn while one is open lands on the body's block grid (see grid.ts).
+  private layer: GridLayer | null = null;
+  beginLayer(o: LayerOptions) {
+    const v = this.warp;
+    let xf = o.xf ?? null;
+    if (v) {
+      // Compose the squash/shift warp after the layer's own transform.
+      const X = xf ?? { ox: 0, oy: 0, a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+      xf = {
+        ox: X.ox,
+        oy: X.oy,
+        a: v.sx * X.a,
+        b: v.sx * X.b,
+        c: v.sy * X.c,
+        d: v.sy * X.d,
+        tx: v.ox + v.sx * (X.ox + X.tx - v.ox) + v.dx - X.ox,
+        ty: v.oy + v.sy * (X.oy + X.ty - v.oy) + v.dy - X.oy,
+      };
+    }
+    this.layer = new GridLayer({ ...o, xf });
+  }
+  endLayer() {
+    const l = this.layer;
+    if (!l) return;
+    this.layer = null;
+    let last = '';
+    for (const [color, x, y, w, h0] of l.flush()) {
+      let h = h0;
+      if (this.clipY !== null) {
+        if (y >= this.clipY) continue;
+        if (y + h > this.clipY) h = this.clipY - y;
+      }
+      if (color !== last) this.ops.push('s', (last = color));
+      this.ops.push('R', x, y, w, h);
+      this.grow(x, y, w, h);
+    }
   }
   beginPath() {
-    this.ops.push('b');
+    if (!this.layer) this.ops.push('b');
   }
   fill() {
-    this.ops.push('f');
+    if (!this.layer) this.ops.push('f');
   }
   rect(x: number, y: number, w: number, h: number) {
+    if (this.layer) return this.layer.rect(x, y, w, h);
     const m = this.map(x, y, w, h);
     if (!m) return;
     this.ops.push('r', ...m);
     this.grow(...m);
   }
   fillRect(x: number, y: number, w: number, h: number) {
+    if (this.layer) return this.layer.rect(x, y, w, h);
     const m = this.map(x, y, w, h);
     if (!m) return;
     this.ops.push('R', ...m);
@@ -551,6 +595,19 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     let lastDraft = '';
     let workKind: Work | null = null; // busywork through a long command
     let chore: Busy | null = null;
+    // Physics for everything around the bot (fx.ts).
+    const floater = new Floater();
+    const bits = new Bits();
+    const boxes = new Boxes();
+    let gear: Gear | null = null;
+    let gearKind: string | null = null;
+    let gearPose: GearPose | null = null;
+    let nextFetch = 0;
+    let lastChoreSince = -1;
+    let choreAnchorX = 0;
+    let buildCycle = -1;
+    let knockedCycle = -1;
+    let busyReach: { x: number; y: number } | null = null;
     let busySince = 0;
     let busyNext = Math.floor(Math.random() * BUSY.length);
     let nextPace = 0;
@@ -902,11 +959,15 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         }
         while (shakes.length && now - shakes[0] > 1600) shakes.shift();
         flung = shakes.length >= 6;
+        if (flung && gear && !still) gear.knock(v.vx, v.vy, k);
         tossed = true;
         releasedAt = now;
       } else if (!launching && now - releasedAt < 2500) {
         if (!body.grounded) {
-          if (now - releasedAt < 300 && speed > 1700 * k) flung = true;
+          if (now - releasedAt < 300 && speed > 1700 * k) {
+            flung = true;
+            if (gear && !still) gear.knock(v.vx, v.vy, k);
+          }
         } else if (now - releasedAt > 120 && (flung || tossed)) {
           if (flung && !still) dizzyUntil = now + 2600;
           else grinUntil = now + 900;
@@ -941,6 +1002,51 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         const blockedR = innerWidth - cb.right < room || (!!solid && cb.bottom > solid.top + 8 * k && cb.right <= solid.left + 4 * k && solid.left - cb.right < room);
         const blockedL = cb.left < room || (!!solid && cb.bottom > solid.top + 8 * k && cb.left >= solid.right - 4 * k && cb.left - solid.right < room);
         if (blockedR && !blockedL) choreSide = -1;
+      }
+      // Busywork props are real objects: they drop in, rest, get knocked over and crumble.
+      if (busySince !== lastChoreSince) {
+        lastChoreSince = busySince;
+        boxes.clear();
+        buildCycle = knockedCycle = -1;
+        if (chore) {
+          const cb = body.bbox();
+          const S = choreSize(k);
+          choreAnchorX = choreSide > 0 ? cb.right + 22 * k : cb.left - 22 * k;
+          if (chore === 'hammer') boxes.add('anvil', choreAnchorX, cb.top, S.anvil.w, S.anvil.h, '#c4cec8');
+          if (chore === 'wrench') boxes.add('post', choreAnchorX, cb.top, S.post.w, S.post.h, '#c4cec8');
+        }
+      }
+      busyReach = null;
+      if (chore === 'build' && !still) {
+        // Stack three blocks, wobble, knock them over, let them crumble, again.
+        const S = choreSize(k);
+        const t = (now - busySince) % 5600;
+        const cyc = Math.floor((now - busySince) / 5600);
+        if (cyc !== buildCycle) {
+          buildCycle = cyc;
+          boxes.clear();
+        }
+        const ids = [0, 1, 2].map((i) => `b${cyc}-${i}`);
+        ids.forEach((id, i) => {
+          const at = 400 + i * 700;
+          const prev = i ? boxes.get(ids[i - 1]) : null;
+          const y = prev ? prev.y - prev.h / 2 - S.block / 2 - 18 * k : body.bbox().top;
+          if (t >= at - 260 && t < at + 60) busyReach = { x: choreAnchorX, y };
+          if (t >= at && !boxes.get(id)) boxes.add(id, choreAnchorX, y, S.block, S.block, PASTEL[i]);
+        });
+        const base = boxes.get(ids[0]);
+        if (t >= 3150 && t < 3450 && base) busyReach = { x: base.x, y: base.y };
+        if (t >= 3400 && knockedCycle !== cyc) {
+          knockedCycle = cyc;
+          ids.forEach((id, i) => {
+            const b = boxes.get(id);
+            if (!b) return;
+            b.vx = choreSide * (120 + i * 80) * k;
+            b.vy = -(100 + i * 90) * k;
+            b.av = choreSide * (3 + i * 2);
+          });
+        }
+        if (t >= 4900) boxes.clear();
       }
       // Pacing: small steps back and forth on whatever it's standing on.
       if (chore === 'pace' && body.grounded && !body.held && !ui.down && !still && now > nextPace) {
@@ -1010,11 +1116,47 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       // but the bottom of the screen always does.
       const stepWorld: World = launching ? { bounds: { ...world.bounds, bottom: innerHeight - 2 }, solids: [] } : world;
       const stage: World = launching ? { bounds: { ...world.bounds, bottom: innerHeight }, solids: [] } : world;
+      // Resting busywork props are solid for the body, the hat and the rain too.
+      const propSolids = boxes.solids();
+      const fxWorld: World = propSolids.length ? { bounds: stepWorld.bounds, solids: [...stepWorld.solids, ...propSolids] } : stepWorld;
+      const kindNow = accessoryFor(bot, accessory);
+      if (kindNow !== gearKind) {
+        gearKind = kindNow;
+        gear = kindNow ? new Gear(gearHang(kindNow)) : null;
+      }
+      const cellPx = PIXEL * k;
       while (acc >= STEP) {
-        body.step(STEP, stepWorld);
+        body.step(STEP, fxWorld);
+        if (gear && kindNow) gearPose = gear.step(STEP, gearPivot(bot, kindNow, body), body, fxWorld, k);
+        floater.step(STEP, body.faceAt.x, body.bbox().top, k);
+        bits.step(STEP, fxWorld, body, cellPx, k);
+        boxes.step(STEP, stepWorld, body, k);
         acc -= STEP;
       }
-      if (still) body.drops.length = 0;
+      if (still) {
+        body.drops.length = 0;
+        bits.list.length = 0;
+      }
+      // Builder blocks wobble once the tower is up.
+      if (chore === 'build') {
+        const t = (now - busySince) % 5600;
+        if (t > 2600 && t < 3400) boxes.list.forEach((b, i) => b.grounded && !b.dying && (b.angle = Math.sin(now / 70) * 0.05 * (i % 3)));
+      }
+      // Knocked-off gear: once the dizziness wears off, hop over and put it back on.
+      if (gear && gear.mode === 'resting' && !body.held && !ui.down && body.grounded && !launching && now > dizzyUntil && now > nextFetch) {
+        const w = gear.where;
+        const cb = body.bbox();
+        const dx = w.x - body.center.x;
+        if (still || Math.abs(w.y - cb.bottom) > 24 * k || gear.restingFor > 8) gear.recall();
+        else if (Math.abs(dx) < (cb.right - cb.left) / 2 + 6 * k) {
+          gear.pickUp();
+          body.impulse(0, -160 * k);
+          nextFetch = now + 800;
+        } else {
+          body.impulse(Math.sign(dx) * Math.min(150, 60 + Math.abs(dx) / k) * k, -200 * k);
+          nextFetch = now + 650;
+        }
+      }
 
       // Remember where it settles after you've moved it.
       if (ui.moved) wasMoved = true;
@@ -1036,13 +1178,16 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       // Draw: drops, body, face — all on the same screen-fixed block grid.
       // Lively moments draw at up to 60 fps, quiet ones at 30; physics keeps
       // its fixed step either way.
-      lively = body.held || !body.grounded || body.drops.length > 0 || mood === 'talking' || mood === 'working' || mood === 'needs' || mood === 'done' || mood === 'failed' || guests.length > 0 || helpers > 0 || live.queued > 0 || now < chewUntil || ui.down || now < ui.greet || !!peekAt || !!bubbleAt || now < dizzyUntil || now < heartsUntil || now < bulbUntil || now < wakeUntil || (puddle > 0.01 && puddle < 0.99);
+      lively = body.held || !body.grounded || body.drops.length > 0 || bits.list.length > 0 || boxes.list.length > 0 || (!!gear && gear.mode !== 'on') || mood === 'talking' || mood === 'working' || mood === 'needs' || mood === 'done' || mood === 'failed' || guests.length > 0 || helpers > 0 || live.queued > 0 || now < chewUntil || ui.down || now < ui.greet || !!peekAt || !!bubbleAt || now < dizzyUntil || now < heartsUntil || now < bulbUntil || now < wakeUntil || (puddle > 0.01 && puddle < 0.99);
       if (now - lastDraw >= (lively ? 15 : 32)) {
         lastDraw = now;
         const ratio = devicePixelRatio || 1;
         rec.reset(ratio);
         const r = rec as unknown as CanvasRenderingContext2D;
+        rec.beginLayer({ cell: (PIXEL * k) / 2, shade: false });
         drawDrops(r, body.drops, bot.avatar.color);
+        rec.endLayer();
+        drawBoxes(r, boxes.list);
         // Squash or shift the drawing (not the physics) for the nap, the stretch and peek-a-boo.
         const box0 = body.bbox();
         const sx = 1 + 0.5 * puddle - 0.18 * stretch;
@@ -1058,8 +1203,9 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         if (warped) rec.setWarp({ ox: 0, oy: 0, sx: 1, sy: 1, dx: 0, dy: (box0.bottom + (body.center.y - box0.bottom) * sy + sink) - body.center.y }, clipY);
         const gaze = mood === 'watching' ? caret : look;
         drawFace(r, bot, body, { mood, expr: now < blinkUntil && mood !== 'held' ? 'blink' : expr, gaze, talk: Math.min(1, talk), now, work: mood === 'working' ? work.kind : null, stress, relief: now < reliefUntil, context: live.context, queued: live.queued, chewing: now < chewUntil, waking: now < wakeUntil, accessory,
-          wheee, grin: now < grinUntil && !still, humming: !still && ((isBusy && !pending && now - grewAt < 2500) || forced === 'talking'), bubble: gum, bulb: now < bulbUntil, hearts: now < heartsUntil && !still, busy: still ? null : chore, busySince, busySide: choreSide, dizzy: now < dizzyUntil && mood !== 'needs', stretch, sleepy: puddle });
+          wheee, grin: now < grinUntil && !still, humming: !still && ((isBusy && !pending && now - grewAt < 2500) || forced === 'talking'), bubble: gum, bulb: now < bulbUntil, hearts: now < heartsUntil && !still, busy: still ? null : chore, busySince, busySide: choreSide, gear: gearPose, float: floater.offset, boxes: boxes.list, busyReach, emit: (kind, x, y, vx, vy, c) => !still && bits.emit(kind, x, y, vx, vy, c), dizzy: now < dizzyUntil && mood !== 'needs', stretch, sleepy: puddle });
         rec.setWarp(null);
+        drawBits(r, bits.list);
         // Visitors walk in from the right; this chat's own sub-threads stand on the left.
         const room = world.bounds;
         const baseY = (world.solids[0]?.top ?? room.bottom) - 3;
