@@ -296,17 +296,13 @@ function barSlot(botId: string): HTMLElement | null {
 }
 
 let outTokens = 0;
-function markOut(slot: HTMLElement): string {
-  const token = String(++outTokens);
-  slot.setAttribute('data-bc-out', token);
-  return token;
-}
 function markIn(slot: HTMLElement, token: string) {
   if (slot.getAttribute('data-bc-out') === token) slot.removeAttribute('data-bc-out');
 }
 
 /** Throw the body from `from` so it peaks well above `to` and comes down on it. */
 function launch(body: SoftBody, from: { x: number; y: number }, to: { x: number; y: number }, gravity: number, k: number, extra = 0) {
+  body.wake();
   const peak = Math.min(from.y, to.y) - (110 + extra) * k;
   const flight0 = Math.sqrt((2 * (from.y - peak)) / gravity);
   // Air drag eats roughly a fifth of the climb, so throw harder than the drag-free answer.
@@ -321,6 +317,11 @@ function launch(body: SoftBody, from: { x: number; y: number }, to: { x: number;
 
 /** Shift the whole body by (dx, dy), stopped. */
 function moveBody(body: SoftBody, dx: number, dy: number) {
+  body.wake();
+  body.frame.cx += dx;
+  body.frame.cy += dy;
+  body.faceAt.x += dx;
+  body.faceAt.y += dy;
   for (const p of body.particles) {
     p.x += dx;
     p.y += dy;
@@ -427,7 +428,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
   const sizeRef = useRef(size);
   sizeRef.current = size;
   // A resize rebuilds the body; this carries it over in place instead of diving home and jumping out again.
-  const carry = useRef<{ x: number; bottom: number; half: number; size: number; out: { slot: HTMLElement; token: string } | null } | null>(null);
+  const carry = useRef<{ x: number; bottom: number; half: number; size: number; perch: number | null; out: { slot: HTMLElement; token: string } | null } | null>(null);
   const [shown, setShown] = useState(() => {
     try {
       return localStorage.getItem('bot-companions-hidden') !== 'true';
@@ -438,8 +439,8 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
   const anchor = useRef<HTMLButtonElement>(null);
   const actor = useRef<HTMLButtonElement>(null);
   const bubble = useRef<HTMLSpanElement>(null);
-  const input = useRef<{ down: boolean; x: number; y: number; startX: number; startY: number; t: number; moved: boolean; greet: number; reset: boolean }>({
-    down: false, x: 0, y: 0, startX: 0, startY: 0, t: 0, moved: false, greet: 0, reset: false,
+  const input = useRef<{ down: boolean; x: number; y: number; startX: number; startY: number; t: number; moved: boolean; greet: number; reset: boolean; drop: boolean }>({
+    down: false, x: 0, y: 0, startX: 0, startY: 0, t: 0, moved: false, greet: 0, reset: false, drop: false,
   });
   const bodyRef = useRef<SoftBody | null>(null);
   // Is the chat working right now? (Thinking vs. talking is read from the
@@ -511,8 +512,16 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     let acc = 0;
     let nextMeasure = 0;
     let world: World | null = null;
-    // Jumping out of the bots bar: free of the floor and the message box until it clears them.
+    // Recovery hops temporarily cross the composer before landing on top.
     let launching = 0;
+    let perch: number | null = null;
+    let perchAt = -Infinity;
+    let entranceAt = -Infinity;
+    let glance: Animation | undefined;
+    let awaitingEntrance = false;
+    let lastLayout = '';
+    let quietUntil = 0;
+    let spoke = false;
     let launchTo = { x: 0, y: 0 };
     let tries = 0;
     let stuckSince = 0;
@@ -679,7 +688,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     const spawn = (at: { x: number; y: number }) => {
       bodyRef.current = new SoftBody(restParticles(bot.avatar.shape, spacing, k), at, spacing, tune);
     };
-    const saved = (): { u: number; v: number } | null => {
+    const saved = (): { u: number; v: number; perch?: number } | null => {
       try {
         const p = JSON.parse(localStorage.getItem(key) || 'null');
         return p && Number.isFinite(p.u) && Number.isFinite(p.v) ? p : null;
@@ -689,8 +698,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     };
 
     const loop = (now: number) => {
-      // Calm (bb isn't the window you're using): a few frames a second leaves
-      // the GPU to whatever you're working in, such as a video editor.
+      // Manual Calm keeps the loop responsive to input with fewer wakeups.
       if (document.documentElement.hasAttribute('data-calm')) nap = window.setTimeout(() => (raf = requestAnimationFrame(loop)), 250);
       else raf = requestAnimationFrame(loop);
       const btn = actor.current;
@@ -747,11 +755,17 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
           bounds: { left: Math.max(0, r.left) + 4, top: Math.max(0, r.top) + 52, right: Math.min(innerWidth, r.right) - 4, bottom: floor - 2 },
           solids: composer ? [{ left: composer.left, top: composer.top, right: composer.right, bottom: composer.bottom }] : [],
         };
+        const layout = JSON.stringify(world);
+        if (layout !== lastLayout) {
+          bodyRef.current?.wake();
+          lastLayout = layout;
+        }
         home = composer ? { x: composer.left + 70 * k, y: composer.top - 60 * k } : { x: r.left + 80 * k, y: floor - 80 * k };
         btn.style.display = 'block';
         const carried = carry.current;
         if (!bodyRef.current && carried) {
           carry.current = null;
+          perch = carried.perch;
           // Grow or shrink where it stood, feet on the same spot.
           spawn({ x: carried.x, y: carried.bottom - carried.half * (size / carried.size) });
           out = carried.out;
@@ -765,22 +779,56 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
           if (box && to.y > box.top - 30 * k && to.x > box.left && to.x < box.right) to = home;
           const slot = barSlot(bot.id);
           const sr = slot?.getBoundingClientRect();
-          if (slot && sr && sr.width && sr.top < innerHeight && !reduced.matches && bot.avatar.motion !== 'still') {
-            const from = { x: sr.left + sr.width / 2, y: sr.top + sr.height / 2 };
-            spawn(from);
-            launch(bodyRef.current!, from, to, tune.gravity, k);
-            out = { slot, token: markOut(slot) };
-            launching = now + 2500;
-            launchTo = to;
-            tries = 0;
-          } else spawn(to);
+          if (box && typeof p?.perch === 'number' && Number.isFinite(p.perch)) {
+            perch = clamp(p.perch, 0, 1);
+            to = { x: box.left + perch * (box.right - box.left), y: home.y };
+          }
+          spawn(to);
+          if (box && (!p || perch !== null)) {
+            const arriving = bodyRef.current!;
+            moveBody(arriving, 0, box.top - spacing * 0.45 - arriving.bbox().bottom);
+          }
+          if (slot && sr?.width && !reduced.matches && bot.avatar.motion !== 'still' && !document.documentElement.hasAttribute('data-calm')) {
+            const eyes = slot.querySelector('.sc-pixel-eyes');
+            const dir = Math.sign(to.x - sr.left - sr.width / 2);
+            glance = eyes?.animate([{ translate: '0' }, { translate: `${dir * 0.65}px 0` }], { duration: 190, fill: 'forwards' });
+            entranceAt = now;
+            awaitingEntrance = true;
+            out = { slot, token: String(++outTokens) };
+          }
         }
       }
       const body = bodyRef.current;
       if (!body || !world) return;
       const still = reduced.matches || bot.avatar.motion === 'still' || document.documentElement.hasAttribute('data-calm');
       const ui = input.current;
+      if (out && awaitingEntrance && now - entranceAt >= 190) {
+        awaitingEntrance = false;
+        out.slot.setAttribute('data-bc-out', out.token);
+      }
+      const ledge = world.solids[0];
+      if (!ledge || (ui.down && ui.moved) || ui.reset) perch = null;
+      if (ui.drop) {
+        ui.drop = false;
+        const bounds = body.bbox();
+        if (ledge && ui.x >= ledge.left && ui.x <= ledge.right &&
+            Math.abs(bounds.bottom - ledge.top) < 32 * k && Math.hypot(body.velocity().vx, body.velocity().vy) < 500 * k) {
+          perch = clamp((body.center.x - ledge.left) / Math.max(1, ledge.right - ledge.left), 0, 1);
+          perchAt = now;
+          wasMoved = true;
+        }
+      }
+      if (perch !== null && ledge && !ui.down) {
+        const bounds = body.bbox();
+        const half = Math.min((bounds.right - bounds.left) / 2, (ledge.right - ledge.left) / 2);
+        const x = clamp(ledge.left + perch * (ledge.right - ledge.left), ledge.left + half, ledge.right - half);
+        const dx = x - body.center.x;
+        const dy = ledge.top - spacing * 0.45 - bounds.bottom;
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1 || now === perchAt) moveBody(body, dx, dy);
+      }
       if (scrollKick && !still && !body.held && !ui.down && !launching && now - scrollAt < 160) {
+        perch = null;
+        body.wake();
         for (const particle of body.particles) {
           particle.vx = Math.max(-220, Math.min(220, particle.vx + scrollKick * 65));
           particle.vy = Math.max(-420, particle.vy - Math.abs(scrollKick) * (body.grounded ? 320 : 18));
@@ -802,6 +850,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       const isBusy = busy.current;
       // A turn ending: ask once how it went, then react for a moment.
       if (prevBusy && !isBusy) {
+        if (spoke) quietUntil = now + 2800;
         outcome = { at: now, turn: 'none' };
         const mine = outcome;
         rpc.call('activity', { threadId }).then(
@@ -814,7 +863,11 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         live.queued = 0;
         live.failed = 0;
         work = { kind: null, until: 0 };
-      } else if (!prevBusy && isBusy) outcome = null;
+      } else if (!prevBusy && isBusy) {
+        outcome = null;
+        spoke = false;
+        quietUntil = 0;
+      }
       prevBusy = isBusy;
       const stress = forced === 'rain' ? 2 : isBusy ? Math.min(3, live.failed) : 0;
       if (lastStress > 0 && stress === 0 && isBusy) reliefUntil = now + 1400;
@@ -846,6 +899,8 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       if (awake !== 'idle' || ui.down || now < ui.greet) lastActive = now;
       const hour = new Date().getHours();
       const mood: Mood = forced === 'sleeping' ? 'sleeping' : awake === 'idle' && now - lastActive > (hour >= 23 || hour < 6 ? 120000 : 360000) ? 'sleeping' : awake;
+      if (mood === 'talking') spoke = true;
+      const handoff = (now < quietUntil || forced === 'handoff') && !pending && !body.held && ended !== 'failed' && ended !== 'interrupted';
       if (prevMood === 'sleeping' && mood !== 'sleeping') wakeUntil = now + 1400;
       // Lightbulb: the first time a turn goes from thinking to writing.
       if (!isBusy) bulbTurn = false;
@@ -855,10 +910,10 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       }
       prevAwake = awake;
       if (mood !== prevMood) {
-        if (mood === 'done') body.impulse(0, -340 * k);
+        if (mood === 'done' && !handoff && perch === null && !still) body.impulse(0, -340 * k);
         prevMood = mood;
       }
-      if (mood === 'needs' && now >= nextHop && body.grounded) {
+      if (mood === 'needs' && perch === null && !still && now >= nextHop && body.grounded) {
         body.impulse(0, -260 * k);
         nextHop = now + 1500;
       }
@@ -906,7 +961,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       if (now < wakeUntil) expr = now < wakeUntil - 500 ? 'blink' : 'wide';
 
       // ── Antics ──
-      const idleNow = mood === 'idle' && !still && !ui.down && !body.held && !launching;
+      const idleNow = mood === 'idle' && !handoff && perch === null && !still && !ui.down && !body.held && !launching;
       const msgTop = world.solids[0];
       // Bubblegum.
       if (bubbleAt && (now - bubbleAt > 3400 || !idleNow)) bubbleAt = 0;
@@ -1051,7 +1106,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         if (t >= 4900) boxes.clear();
       }
       // Pacing: small steps back and forth on whatever it's standing on.
-      if (chore === 'pace' && body.grounded && !body.held && !ui.down && !still && now > nextPace) {
+      if (chore === 'pace' && perch === null && body.grounded && !body.held && !ui.down && !still && now > nextPace) {
         if (!paceHome) paceHome = body.center.x;
         const off = body.center.x - paceHome;
         if (Math.abs(off) > 20 * k) paceDir = -Math.sign(off);
@@ -1135,8 +1190,11 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         gear = kindNow ? new Gear(gearHang(kindNow)) : null;
       }
       const cellPx = PIXEL * k;
+      const resting = body.settled && !ui.down && !launching && now >= ui.greet && !boxes.list.length &&
+        (mood === 'idle' || mood === 'watching' || mood === 'sleeping' || handoff);
+      if (btn.dataset.physics !== (resting ? 'asleep' : 'awake')) btn.dataset.physics = resting ? 'asleep' : 'awake';
       while (acc >= STEP) {
-        body.step(STEP, fxWorld);
+        if (!resting) body.step(STEP, fxWorld);
         if (gear && kindNow) gearPose = gear.step(STEP, gearPivot(bot, kindNow, body), body, fxWorld, k);
         floater.step(STEP, body.faceAt.x, body.bbox().top, k);
         bits.step(STEP, fxWorld, body, cellPx, k);
@@ -1169,14 +1227,14 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       }
 
       // Remember where it settles after you've moved it.
-      if (ui.moved) wasMoved = true;
+      if (ui.down && ui.moved) wasMoved = true;
       if (wasMoved && !body.held && body.grounded && speed < 8) {
         if (!settleSince) settleSince = now;
         if (now - settleSince > 500) {
           const b = world.bounds;
           const c = body.center;
           try {
-            localStorage.setItem(key, JSON.stringify({ u: clamp((c.x - b.left) / (b.right - b.left), 0, 1), v: clamp((c.y - b.top) / (b.bottom - b.top), 0, 1) }));
+            localStorage.setItem(key, JSON.stringify({ u: clamp((c.x - b.left) / (b.right - b.left), 0, 1), v: clamp((c.y - b.top) / (b.bottom - b.top), 0, 1), perch }));
           } catch {
             // Private mode.
           }
@@ -1201,8 +1259,27 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         // Squash or shift the drawing (not the physics) for the nap, the stretch and peek-a-boo.
         const box0 = body.bbox();
         const sx = 1 + 0.5 * puddle - 0.18 * stretch;
-        const sy = 1 - 0.55 * puddle + 0.34 * stretch;
-        const sink = depth * (box0.bottom - box0.top + 6 * k);
+        const settle = handoff && !still ? clamp(1 - (now - (quietUntil - 2800)) / 450, 0, 1) : 0;
+        const breathing = resting && !still && !handoff ? breath * 0.012 : 0;
+        const sy = 1 + breathing - 0.55 * puddle + 0.34 * stretch - 0.06 * settle;
+        const entering = !still ? clamp(1 - (now - entranceAt - 190) / 450, 0, 1) : 0;
+        const pullingUp = perch !== null && !still ? clamp(1 - (now - perchAt) / 360, 0, 1) : 0;
+        if (perch !== null && ledge) {
+          const g = PIXEL * k / 2;
+          r.fillStyle = bot.avatar.color;
+          for (const side of [-1, 1]) {
+            if (pullingUp > 0) {
+              const handX = Math.round((body.center.x + side * (box0.right - box0.left) * 0.42) / g) * g;
+              r.fillRect(handX - g, ledge.top - g, 2 * g, g);
+            }
+            const x = Math.round(body.center.x / g + side * 2) * g;
+            const y = ledge.top - g;
+            const length = (still ? 2 : 2 + Number(Math.sin(now / 420) * side > 0.5)) * g;
+            r.fillRect(x, y, g, length);
+            r.fillRect(x, y + length, 2 * g, g);
+          }
+        }
+        const sink = Math.max(depth, entering, pullingUp * 0.38) * (box0.bottom - box0.top + 6 * k);
         const warped = sx !== 1 || sy !== 1 || sink > 0;
         const cx = body.center.x;
         // Peek-a-boo sinks into whatever it stands on: the message box or the floor.
@@ -1211,8 +1288,8 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         drawBody(r, body, bot.avatar.color, stage.solids);
         // The face moves with the body but keeps its shape.
         if (warped) rec.setWarp({ ox: 0, oy: 0, sx: 1, sy: 1, dx: 0, dy: (box0.bottom + (body.center.y - box0.bottom) * sy + sink) - body.center.y }, clipY);
-        const gaze = mood === 'watching' ? caret : look;
-        drawFace(r, bot, body, { mood, expr: now < blinkUntil && mood !== 'held' ? 'blink' : expr, gaze, talk: Math.min(1, talk), now, work: mood === 'working' ? work.kind : null, stress, relief: now < reliefUntil, context: live.context, queued: live.queued, chewing: now < chewUntil, waking: now < wakeUntil, accessory,
+        const gaze = handoff ? look ?? { x: cx, y: box0.top - 60 * k } : mood === 'watching' ? caret : look;
+        drawFace(r, bot, body, { handoff, mood: handoff ? 'idle' : mood, expr: handoff ? 'base' : now < blinkUntil && mood !== 'held' ? 'blink' : expr, gaze, talk: Math.min(1, talk), now, work: mood === 'working' ? work.kind : null, stress, relief: now < reliefUntil, context: live.context, queued: live.queued, chewing: now < chewUntil, waking: now < wakeUntil, accessory,
           wheee, grin: now < grinUntil && !still, humming: !still && ((isBusy && !pending && now - grewAt < 2500) || forced === 'talking'), bubble: gum, bulb: now < bulbUntil, hearts: now < heartsUntil && !still, busy: still ? null : chore, busySince, busySide: choreSide, gear: gearPose, float: floater.offset, boxes: boxes.list, busyReach, emit: (kind, x, y, vx, vy, c) => !still && bits.emit(kind, x, y, vx, vy, c), dizzy: now < dizzyUntil && mood !== 'needs', stretch, sleepy: puddle });
         rec.setWarp(null);
         drawBits(r, bits.list);
@@ -1276,7 +1353,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         btn.style.width = `${box.right - box.left}px`;
         btn.style.height = `${box.bottom - box.top}px`;
       }
-      const pose = body.held ? 'held' : body.grounded ? 'resting' : 'airborne';
+      const pose = body.held ? 'held' : perch !== null ? 'perched' : body.grounded ? 'resting' : 'airborne';
       if (btn.dataset.pose !== pose) btn.dataset.pose = pose;
       if (bubble.current) {
         const greeting = now < ui.t + 1400 && !ui.moved && !ui.down;
@@ -1298,17 +1375,18 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       document.removeEventListener('scroll', onScroll, true);
       document.removeEventListener('wheel', onScrollIntent, true);
       document.removeEventListener('touchmove', onScrollIntent, true);
+      glance?.cancel();
       canvas.remove();
       const resized = carry.current?.size === -1 ? bodyRef.current : null;
       if (resized) {
         const box = resized.bbox();
-        carry.current = { x: resized.center.x, bottom: box.bottom, half: box.bottom - resized.center.y, size, out };
+        carry.current = { x: resized.center.x, bottom: box.bottom, half: box.bottom - resized.center.y, size, perch, out };
         out = null;
       } else carry.current = null;
       if (out) {
         const body = bodyRef.current;
         const slot = barSlot(bot.id);
-        if (body && slot) diveHome(bot, body.bbox(), out.token);
+        if (body && slot && !reduced.matches && !document.documentElement.hasAttribute('data-calm')) diveHome(bot, body.bbox(), out.token);
         else markIn(slot ?? out.slot, out.token);
       }
       bodyRef.current = null;
@@ -1329,7 +1407,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       pending = window.setTimeout(() => {
         pending = 0;
         if (Math.abs(target - sizeRef.current) < 0.005) return;
-        carry.current = { x: 0, bottom: 0, half: 0, size: -1, out: null }; // ask the teardown to carry the body over
+        carry.current = { x: 0, bottom: 0, half: 0, size: -1, perch: null, out: null }; // ask the teardown to carry the body over
         sizeRef.current = target;
         setSizes((all) => ({ ...all, [bot.id]: target }));
         saveBotSize(bot.id, target);
@@ -1426,6 +1504,9 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
             onPointerUp={(e) => {
               if (!ui.down) return;
               ui.down = false;
+              ui.drop = ui.moved;
+              ui.x = e.clientX;
+              ui.y = e.clientY;
               bodyRef.current?.release();
               if (!ui.moved && performance.now() - ui.t < 350) ui.greet = performance.now() + 700;
               if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
@@ -1557,8 +1638,9 @@ function accessoryBlocks(bot: { id: string; name: string }, g: Geometry): Block[
 }
 
 function publishAccessories(): () => void {
-  const w = window as unknown as { bbCompanions?: { accessoryBlocks: typeof accessoryBlocks } };
-  w.bbCompanions = { accessoryBlocks };
+  const api = { accessoryBlocks, accessoryKind: (bot: { id: string; name: string }) => accessoryFor({ name: bot.name } as Bot, accessoryChoiceFor(bot.id)) };
+  const w = window as unknown as { bbCompanions?: typeof api };
+  w.bbCompanions = api;
   const notify = () => window.dispatchEvent(new Event(CHANGE_EVENT));
   const unsubscribe = subscribeAccessories(notify);
   notify();

@@ -10,7 +10,7 @@ Little pixel-block versions of your [bb](https://getbb.app) bots that live in th
 - **Moods.** Idle (breathing, blinking, glancing around), watching (follows the caret while you type), thinking (eyes up, thought bubble) and talking (mouth flaps while a reply streams in).
 
 ![One companion across moods: idle, happy, watching, thinking, talking](docs/moods.png)
-- **Play.** Tap to greet. Drag to pick it up and throw it. Double-click, or focus it and press Escape, to send it home. Where you leave it is remembered per chat.
+- **Play.** Tap to greet. Drag to pick it up and throw it, or release gently at the composer’s top edge to perch. Its feet dangle and it rides the edge as the composer grows. Double-click, or focus it and press Escape, to send it home. Where you leave it is remembered per chat.
 - **A header toggle** to hide or show the companion in each chat, and a **Bot characters** switch in the sidebar footer that turns every companion off (and freezes the animated sidebar avatars) on that device.
 - **Antics.** Humming, bubblegum, a lightbulb, heart eyes after a thank-you, a rain cloud when things keep failing, a peek over the message box, cursor chases, a puddle nap and a waking stretch. During a long command it does a different job each time: hammering, stacking blocks, turning a wrench, pacing, reading a scroll or typing. Throws are fun ("wheee", then a grin); only a hard shake or an extreme fling makes it dizzy. Resize the companion in a chat with the scroll wheel or a pinch; each bot remembers its size.
 - **One world.** Accessories, props and effects are drawn on the body's own block grid and follow the same physics: hats ride the body on a spring (lagging, tilting, squashing with it) and fly off on an extreme fling, then the bot hops over to put them back on. Rain and sweat really fall, run off the head and splat; busywork blocks drop, stack and topple; overhead things trail on a soft spring; arms grow out of the body; and things form and crumble block by block instead of fading.
@@ -35,7 +35,7 @@ The animation is built to be cheap:
 
 - Each frame's blocks are recorded first and the canvas is only repainted when they change, so a resting companion repaints a few times a second.
 - The canvas covers only the companion, not the window, and moves with a compositor-only transform.
-- Drawing is capped at 60 fps while lively (held, airborne, dripping, talking) and 30 fps while quiet. Physics keeps its own fixed 180 Hz step.
+- Drawing is capped at 60 fps while lively (held, airborne, dripping, talking) and 30 fps while quiet. Moving bodies use a fixed 180 Hz physics step. Settled bodies pause the solver while blinks, gaze and breathing continue.
 - The chat transcript is only read while the chat is working.
 - Reduced motion, and bb's Calm mode (`html[data-calm]`), stop the ambient motion.
 

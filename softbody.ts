@@ -190,6 +190,7 @@ export class SoftBody {
       if (d > radius) break;
       p.grab = { ox: (p.x - x) * 0.5, oy: (p.y - y) * 0.5 };
     }
+    this.wake();
     this.hand = { x, y };
     // Remember where on the rest shape it was grabbed, and which way "down
     // through the body" is from there, so it can hang from that point.
@@ -222,12 +223,21 @@ export class SoftBody {
     for (const p of this.particles) p.grab = null;
   }
 
+  get settled() {
+    return this.restTime > 0.65 && this.grounded && !this.hand && !this.drops.length;
+  }
+
+  wake() {
+    this.restTime = 0;
+  }
+
   get held() {
     return this.hand !== null;
   }
 
   /** A small push for every particle (a hop, a flinch). */
   impulse(vx: number, vy: number) {
+    this.wake();
     for (const p of this.particles) {
       p.vx += vx;
       p.vy += vy;

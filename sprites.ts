@@ -228,6 +228,7 @@ export function baseEyes(bot: Bot): string {
 }
 
 export interface FaceState {
+  handoff?: boolean;
   mood: Mood;
   expr: Expression;
   gaze: { x: number; y: number } | null;
@@ -400,7 +401,7 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
     const eyeX = cx + clampN(dx, -travelX, travelX);
     const eyeY = top + 2.5 * g + clampN(dy, -0.2 * g, 0.2 * g);
     pattern(rows, eyeX - 3.5 * g, eyeY, false, size);
-    pattern(rightRows, eyeX + 3.5 * g, eyeY, mirrorRight, size);
+    pattern(rightRows, eyeX + 4.5 * g, eyeY, mirrorRight, size);
   } else if (!(wearing && gear === 'play')) {
     pattern(rows, at.x - 12 * ek * wide + dx, at.y + lift - 2 * k + dy);
     pattern(own ?? rows, at.x + 12 * ek * wide + dx, at.y + lift - 2 * k + dy, mirrorRight);
@@ -420,6 +421,7 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
   if (face.dizzy && !mouth) mouth = 'o';
   if (face.wheee) mouth = 'open';
   else if (face.grin && !mouth) mouth = 'smile';
+  if (face.handoff) mouth = 'closed';
   if (mouth) pattern(MOUTHS[mouth], at.x + dx * 0.4, at.y + lift + 11 * k + dy * 0.3);
 
   // Everything around the face goes on the body's block grid (see grid.ts).
@@ -476,7 +478,7 @@ function fadeState(key: object, over: Overhead | null, now: number) {
 /** Snap the rectangular frames to cell edges so each rim fills exactly one row. */
 function lensLayout(ax: number, eyeY: number, k: number) {
   const g = (PIXEL * k) / 2;
-  const cx = Math.round(ax / g) * g;
+  const cx = Math.floor(ax / g) * g;
   const top = Math.round(eyeY / g - 2.5) * g;
   return { g, cx, top };
 }
@@ -973,14 +975,15 @@ export function drawAccessory(ctx: CanvasRenderingContext2D, kind: Accessory, b:
       break;
     }
     case 'glasses': {
-      // Rectangular lenses on whole grid cells, touching at the bridge, with short arms at the sides.
+      // Rectangular lenses on whole grid cells, joined by a one-cell bridge, with short arms at the sides.
       const { g, cx, top } = lensLayout(ax, eyeY, k);
       const LENS = ['#######', '#.....#', '#.....#', '#.....#', '#######'];
       ctx.fillStyle = INK;
       rows(LENS, cx - 7 * g, top, g);
-      rows(LENS, cx, top, g);
+      rows(LENS, cx + g, top, g);
+      rect(cx, top + 2 * g, g, g);
       rect(cx - 8 * g, top + g, g, g);
-      rect(cx + 7 * g, top + g, g, g);
+      rect(cx + 8 * g, top + g, g, g);
       break;
     }
     case 'antenna':
