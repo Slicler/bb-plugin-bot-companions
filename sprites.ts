@@ -389,8 +389,22 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
   const own = EYES[eyes + '-r'];
   // Patterns are drawn as the left eye; the right one is its mirror image.
   const mirrorRight = !own;
-  pattern(rows, at.x - 12 * ek * wide + dx, at.y + lift - 2 * k + dy);
-  pattern(own ?? rows, at.x + 12 * ek * wide + dx, at.y + lift - 2 * k + dy, mirrorRight);
+  const gear = accessoryFor(bot, face.accessory);
+  const wearing = !face.gear || face.gear.attached;
+  if (wearing && gear === 'glasses') {
+    const { g, cx, top } = lensLayout(at.x, at.y + lift - 2 * k, k);
+    const rightRows = own ?? rows;
+    // Leave breathing room between each expression and the one-cell rims.
+    const size = Math.min(U, 2 * g / Math.max(rows.length, rightRows.length));
+    const travelX = Math.max(0, (4 * g - Math.max(rows[0].length, rightRows[0].length) * size) / 2);
+    const eyeX = cx + clampN(dx, -travelX, travelX);
+    const eyeY = top + 2.5 * g + clampN(dy, -0.2 * g, 0.2 * g);
+    pattern(rows, eyeX - 3.5 * g, eyeY, false, size);
+    pattern(rightRows, eyeX + 3.5 * g, eyeY, mirrorRight, size);
+  } else if (!(wearing && gear === 'play')) {
+    pattern(rows, at.x - 12 * ek * wide + dx, at.y + lift - 2 * k + dy);
+    pattern(own ?? rows, at.x + 12 * ek * wide + dx, at.y + lift - 2 * k + dy, mirrorRight);
+  }
 
   // Mouth: talking flaps through three shapes; happy idle smiles.
   let mouth: string | null = null;
@@ -457,6 +471,14 @@ function fadeState(key: object, over: Overhead | null, now: number) {
   }
   const t = now - st.at;
   return { prev: t < 220 ? st.prev : null, prevAlpha: 1 - t / 220, alpha: clampN((t - 120) / 260, 0, 1) };
+}
+
+/** Snap the rectangular frames to cell edges so each rim fills exactly one row. */
+function lensLayout(ax: number, eyeY: number, k: number) {
+  const g = (PIXEL * k) / 2;
+  const cx = Math.round(ax / g) * g;
+  const top = Math.round(eyeY / g - 2.5) * g;
+  return { g, cx, top };
 }
 
 /** Where an accessory hangs from: the top of the head, the chest, or the face. */
@@ -859,7 +881,8 @@ function drawGear(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, face:
   const gp = face.gear;
   const pv = gearPivot(bot, kind, body);
   const onFace = gearHang(kind) === 'face';
-  const xf = !gp ? null : onFace ? { ox: 0, oy: 0, a: 1, b: 0, c: 0, d: 1, tx: gp.x - pv.x, ty: gp.y - pv.y } : affine(pv.x, pv.y, gp.angle, gp.sx, gp.sy, gp.x - pv.x, gp.y - pv.y);
+  const fixedFrames = gp?.attached && (kind === 'glasses' || kind === 'play');
+  const xf = !gp || fixedFrames ? null : onFace ? { ox: 0, oy: 0, a: 1, b: 0, c: 0, d: 1, tx: gp.x - pv.x, ty: gp.y - pv.y } : affine(pv.x, pv.y, gp.angle, gp.sx, gp.sy, gp.x - pv.x, gp.y - pv.y);
   inLayer(ctx, { xf, alpha: gp?.alpha ?? 1, seed: 17, shade: !onFace }, () => drawAccessory(ctx, kind, b, ax, eyeY, eyeX, U, k, now));
 }
 let gumPopAt = 0;
@@ -951,15 +974,13 @@ export function drawAccessory(ctx: CanvasRenderingContext2D, kind: Accessory, b:
     }
     case 'glasses': {
       // Rectangular lenses on whole grid cells, touching at the bridge, with short arms at the sides.
-      const g = (PIXEL * k) / 2;
-      const cx = Math.round(ax / g) * g;
-      const cy = Math.round(eyeY / g) * g;
+      const { g, cx, top } = lensLayout(ax, eyeY, k);
       const LENS = ['#######', '#.....#', '#.....#', '#.....#', '#######'];
       ctx.fillStyle = INK;
-      rows(LENS, cx - 7 * g, cy - 2.5 * g, g);
-      rows(LENS, cx, cy - 2.5 * g, g);
-      rect(cx - 8 * g, cy - 1.5 * g, g, g);
-      rect(cx + 7 * g, cy - 1.5 * g, g, g);
+      rows(LENS, cx - 7 * g, top, g);
+      rows(LENS, cx, top, g);
+      rect(cx - 8 * g, top + g, g, g);
+      rect(cx + 7 * g, top + g, g, g);
       break;
     }
     case 'antenna':
