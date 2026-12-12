@@ -14,3 +14,12 @@
 html[data-bot-characters-off] .bot-avatar,
 html[data-bot-characters-off] .bot-avatar *,
 html[data-bot-characters-off] .bot-work-ring{animation:none!important}
+
+/* Animation buttons in the Bot characters panel. */
+.bc-trick{padding:3px 9px;border:0;border-radius:999px;font-size:11px;line-height:18px;cursor:pointer;color:var(--foreground);background:color-mix(in oklab,var(--foreground) 8%,transparent);transition:scale 320ms cubic-bezier(.34,1.6,.64,1),background-color 160ms ease}
+.bc-trick:hover{background:color-mix(in oklab,var(--foreground) 14%,transparent)}
+.bc-trick:active{scale:.93}
+.bc-trick[data-on]{background:#8fd1a0;color:#101713}
+.bc-trick:focus-visible{outline:2px solid var(--ring,var(--primary));outline-offset:2px}
+@media (pointer:coarse){.bc-trick{padding:8px 13px;font-size:13px}}
+@media (prefers-reduced-motion:reduce){.bc-trick{transition:none}}

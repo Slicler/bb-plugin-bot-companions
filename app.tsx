@@ -11,7 +11,7 @@ import { definePluginApp, experimental_useSidebarThreads, useRpc } from '@get-bb
 import type { Bot, Friend, Work, rpcContract } from './server';
 import { GridLayer, type LayerOptions } from './grid';
 import { Bits, Boxes, Floater, Gear, type GearPose } from './fx';
-import { sprite, drawAccessory, accessoryFor, drawBits, drawBody, drawBoxes, drawDrops, drawFace, drawMini, choreSize, gearHang, gearPivot, restParticles, PASTEL, PIXEL, BUSY, screenScale, view, type AccessoryChoice, type Busy, type Expression, type Mood } from './sprites';
+import { sprite, drawAccessory, accessoryFor, drawBits, drawBody, drawBoxes, drawDrops, drawFace, drawMini, drawTank, choreSize, gearHang, gearPivot, restParticles, PASTEL, PIXEL, BUSY, WORK_BUSY, screenScale, view, type AccessoryChoice, type Busy, type Expression, type Mood } from './sprites';
 import { SoftBody, type World } from './softbody';
 import './style.css';
 
@@ -381,8 +381,71 @@ function diveHome(bot: Bot, box: { left: number; top: number; right: number; bot
   requestAnimationFrame(frame);
 }
 
+// ── Trying animations ───────────────────────────────────────────────────────
+// Buttons in the Bot characters panel play one on every companion on screen.
+interface Trick { id: string; label: string; ms: number }
+const TRICKS: { title: string; items: Trick[] }[] = [
+  { title: 'Working', items: [
+    { id: 'thinking', label: 'Thinking', ms: 4000 },
+    { id: 'talking', label: 'Talking', ms: 4000 },
+    { id: 'bulb', label: 'Lightbulb', ms: 1400 },
+    { id: 'run', label: 'Command', ms: 4000 },
+    { id: 'read', label: 'Reading', ms: 4000 },
+    { id: 'tool', label: 'Gear', ms: 4000 },
+  ] },
+  { title: 'Busywork', items: [
+    { id: 'cube', label: "Rubik's cube", ms: 5600 },
+    { id: 'matrix', label: 'Matrix', ms: 6000 },
+    { id: 'tank', label: 'Spice tank', ms: 7000 },
+    { id: 'joystick', label: 'Joystick', ms: 5500 },
+    { id: 'hammer', label: 'Hammer', ms: 5000 },
+    { id: 'build', label: 'Blocks', ms: 5500 },
+    { id: 'pace', label: 'Pacing', ms: 6000 },
+    { id: 'scroll', label: 'Scroll', ms: 4200 },
+    { id: 'type', label: 'Typing', ms: 4000 },
+  ] },
+  { title: 'Reactions', items: [
+    { id: 'needs', label: 'Needs you', ms: 4000 },
+    { id: 'done', label: 'Finished', ms: 2800 },
+    { id: 'failed', label: 'Failed', ms: 3500 },
+    { id: 'rain', label: 'Rain cloud', ms: 5000 },
+    { id: 'sweat', label: 'Sweat', ms: 5000 },
+    { id: 'hearts', label: 'Heart eyes', ms: 3500 },
+    { id: 'tower', label: 'Bot tower', ms: 5000 },
+  ] },
+  { title: 'Play', items: [
+    { id: 'bubble', label: 'Bubblegum', ms: 3100 },
+    { id: 'peek', label: 'Peek-a-boo', ms: 4100 },
+    { id: 'knock', label: 'Fling', ms: 6000 },
+    { id: 'dizzy', label: 'Dizzy', ms: 3000 },
+    { id: 'sleeping', label: 'Puddle nap', ms: 7000 },
+    { id: 'stretch', label: 'Stretch', ms: 1500 },
+  ] },
+];
+const trick = { now: null as string | null, all: false, timer: 0, listeners: new Set<() => void>() };
+const trickSnapshot = () => (trick.all ? 'all:' : '') + (trick.now ?? '');
+const subscribeTricks = (l: () => void) => {
+  trick.listeners.add(l);
+  return () => void trick.listeners.delete(l);
+};
+/** Play these one after another; an empty list stops. */
+function playTricks(queue: Trick[], all = false, delay = 0) {
+  window.clearTimeout(trick.timer);
+  const [next, ...rest] = queue;
+  trick.now = delay ? null : next?.id ?? null;
+  trick.all = all && !!next;
+  // A short rest between two, so one clears before the next starts.
+  if (next) trick.timer = window.setTimeout(() => {
+    if (delay) return playTricks(queue, all);
+    trick.now = null;
+    if (rest.length) playTricks(rest, all, 500);
+    else playTricks([]);
+  }, delay || next.ms);
+  trick.listeners.forEach((l) => l());
+}
+
 // ── Per-bot size ─────────────────────────────────────────────────────────────
-const TOUR = ['talking', 'bulb', 'hammer', 'build', 'wrench', 'pace', 'scroll', 'type', 'sweat', 'rain', 'failed', 'tower', 'hearts', 'dizzy', 'bubble', 'peek', 'chase', 'sleeping', 'stretch'];
+const TOUR = ['talking', 'bulb', 'hammer', 'build', 'pace', 'scroll', 'type', 'cube', 'matrix', 'tank', 'joystick', 'sweat', 'rain', 'failed', 'tower', 'hearts', 'dizzy', 'bubble', 'peek', 'chase', 'sleeping', 'stretch'];
 const SIZE_KEY = 'bc-size-';
 const clampSize = (n: number) => Math.min(2.2, Math.max(0.5, n));
 function readBotSize(botId: string): number {
@@ -605,6 +668,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     let lastDraft = '';
     let workKind: Work | null = null; // busywork through a long command
     let chore: Busy | null = null;
+    let choreFromWork = false; // it belongs to a search, the web or an edit
     // Physics for everything around the bot (fx.ts).
     const floater = new Floater();
     const bits = new Bits();
@@ -622,6 +686,8 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     let busySince = 0;
     let busyNext = Math.floor(Math.random() * BUSY.length);
     let nextPace = 0;
+    let tankLevel = 0; // 0..1, the Navigator's tank forming around it
+    let tankSize = { hw: 0, h: 0 };
     let paceDir = 1;
     let paceHome = 0;
     let workSince = 0;
@@ -745,11 +811,11 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         }
         // localStorage 'bc-debug-mood' forces a mood, for screenshots and testing.
         try {
-          forced = localStorage.getItem('bc-debug-mood') ?? (busy.current ? live.demo : null);
+          forced = localStorage.getItem('bc-debug-mood') ?? trick.now ?? (busy.current ? live.demo : null);
           // 'tour' plays every antic in turn, 4.5 s each (for demos and recordings).
           if (forced === 'tour') forced = TOUR[Math.floor(performance.now() / 4500) % TOUR.length];
         } catch {
-          forced = null;
+          forced = trick.now;
         }
         world = {
           bounds: { left: Math.max(0, r.left) + 4, top: Math.max(0, r.top) + 52, right: Math.min(innerWidth, r.right) - 4, bottom: floor - 2 },
@@ -875,10 +941,11 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       if (live.queued < lastQueued) chewUntil = now + 800;
       lastQueued = live.queued;
       const pending = info.current.pending;
+      const forcedWork = forced === 'run' || forced === 'read' || forced === 'tool' ? forced : null;
       const working = isBusy && now < work.until;
       const ended = outcome && now - outcome.at < 2800 ? outcome.turn : 'none';
       // Mood: what the chat (and you) are doing right now.
-      const awake: Mood = forced === 'thinking' || forced === 'talking' || forced === 'failed' || forced === 'done' || forced === 'needs' ? forced : body.held
+      const awake: Mood = forced === 'thinking' || forced === 'talking' || forced === 'failed' || forced === 'done' || forced === 'needs' ? forced : forcedWork ? 'working' : forced === 'bubble' || forced === 'peek' ? 'idle' : body.held
         ? 'held'
         : pending
           ? 'needs'
@@ -899,7 +966,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       if (awake !== 'idle' || ui.down || now < ui.greet) lastActive = now;
       const hour = new Date().getHours();
       const mood: Mood = forced === 'sleeping' ? 'sleeping' : awake === 'idle' && now - lastActive > (hour >= 23 || hour < 6 ? 120000 : 360000) ? 'sleeping' : awake;
-      if (mood === 'talking') spoke = true;
+      if (mood === 'talking' && isBusy) spoke = true;
       const handoff = (now < quietUntil || forced === 'handoff') && !pending && !body.held && ended !== 'failed' && ended !== 'interrupted';
       if (prevMood === 'sleeping' && mood !== 'sleeping') wakeUntil = now + 1400;
       // Lightbulb: the first time a turn goes from thinking to writing.
@@ -961,7 +1028,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       if (now < wakeUntil) expr = now < wakeUntil - 500 ? 'blink' : 'wide';
 
       // ── Antics ──
-      const idleNow = mood === 'idle' && !handoff && perch === null && !still && !ui.down && !body.held && !launching;
+      const idleNow = mood === 'idle' && !handoff && (perch === null || forced === 'bubble' || forced === 'peek') && !still && !ui.down && !body.held && !launching;
       const msgTop = world.solids[0];
       // Bubblegum.
       if (bubbleAt && (now - bubbleAt > 3400 || !idleNow)) bubbleAt = 0;
@@ -985,7 +1052,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         if (p > 0.42 && p < 0.66) expr = p < 0.54 ? 'lookL' : 'lookR';
       }
       // Cursor chase: hop after a pointer that moves close by, a few hops at a time.
-      if (idleNow && body.grounded && look && now - lookAt < 1200 && now > nextChase && !peekAt) {
+      if (idleNow && perch === null && body.grounded && look && now - lookAt < 1200 && now > nextChase && !peekAt) {
         const dx = look.x - body.center.x;
         const dy = look.y - body.center.y;
         // Stay on the surface it's on: along the top of the message box, or on the floor beside it.
@@ -1041,12 +1108,17 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         workKind = isBusy ? work.kind : null;
         workSince = now;
       }
-      // Busywork once a command has been running a while: a different job each time.
+      // Searches, the web and edits have their own animation straight away; a command gets
+      // busywork once it has been running a while, a different job each time.
       const forcedBusy = forced && (BUSY as readonly string[]).includes(forced) ? (forced as Busy) : forced === 'chore' ? BUSY[Math.floor(now / 4500) % BUSY.length] : null;
-      const nextBusy: Busy | null = forcedBusy ?? (mood === 'working' && work.kind === 'run' && now - workSince > 6000 ? chore ?? BUSY[busyNext] : null);
+      const ownBusy = mood === 'working' && !forcedWork && work.kind ? WORK_BUSY[work.kind] : undefined;
+      // Quick steps come and go in a blink, so once started it plays for a few seconds.
+      const keepBusy = chore && !forced && choreFromWork && (mood === 'working' || mood === 'thinking') && now - busySince < 4000 ? chore : null;
+      const nextBusy: Busy | null = forcedBusy ?? keepBusy ?? (forced ? null : ownBusy) ?? (!forced && mood === 'working' && !forcedWork && work.kind === 'run' && now - workSince > 6000 ? (choreFromWork ? null : chore) ?? BUSY[busyNext] : null);
       if (nextBusy !== chore) {
         if (nextBusy && !forcedBusy && !chore) busyNext = (busyNext + 1 + Math.floor(Math.random() * (BUSY.length - 1))) % BUSY.length;
         chore = nextBusy;
+        choreFromWork = !!nextBusy && !forcedBusy && nextBusy === ownBusy;
         busySince = now;
         paceHome = 0;
       }
@@ -1055,7 +1127,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       if (chore) {
         const solid = world.solids[0];
         const cb = body.bbox();
-        const room = 70 * k;
+        const room = (chore === 'matrix' ? 92 : chore === 'joystick' ? 80 : 70) * k;
         const blockedR = innerWidth - cb.right < room || (!!solid && cb.bottom > solid.top + 8 * k && cb.right <= solid.left + 4 * k && solid.left - cb.right < room);
         const blockedL = cb.left < room || (!!solid && cb.bottom > solid.top + 8 * k && cb.left >= solid.right - 4 * k && cb.left - solid.right < room);
         if (blockedR && !blockedL) choreSide = -1;
@@ -1070,7 +1142,6 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
           const S = choreSize(k);
           choreAnchorX = choreSide > 0 ? cb.right + 22 * k : cb.left - 22 * k;
           if (chore === 'hammer') boxes.add('anvil', choreAnchorX, cb.top, S.anvil.w, S.anvil.h, '#c4cec8');
-          if (chore === 'wrench') boxes.add('post', choreAnchorX, cb.top, S.post.w, S.post.h, '#c4cec8');
         }
       }
       busyReach = null;
@@ -1120,6 +1191,13 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         else paceDir = -paceDir;
         nextPace = now + (Math.random() < 0.25 ? 2200 : 950);
       }
+      // The Navigator's tank forms around it (and crumbles when something else needs the room).
+      const inTank = chore === 'tank' && !still && !body.held && !ui.down && stress < 2 && now >= dizzyUntil && now >= heartsUntil;
+      if (inTank && tankLevel === 0) {
+        const cb = body.bbox();
+        tankSize = { hw: (cb.right - cb.left) / 2, h: cb.bottom - cb.top };
+      }
+      tankLevel = clamp(tankLevel + (inTank ? dt / 0.6 : -dt / 0.3), 0, 1);
       // Puddle nap: melt while asleep.
       puddle += ((mood === 'sleeping' && !still ? 1 : 0) - puddle) * Math.min(1, dt * 2.2);
       if (puddle < 0.002) puddle = 0;
@@ -1130,15 +1208,15 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       if (forced === 'hearts') heartsUntil = now + 500;
       if (forced === 'dizzy') dizzyUntil = now + 500;
       // Demo: a hard toss that knocks the accessory off, then the fetch.
-      if (forced === 'knock' && gear && gear.mode === 'on' && body.grounded && now - knockAt > 9000) {
+      if (forced !== 'knock') knockAt = -Infinity;
+      else if ((!gear || gear.mode === 'on') && body.grounded && now - knockAt > 9000) {
         knockAt = now;
         const dir = Math.random() < 0.5 ? -1 : 1;
         body.impulse(dir * 160 * k, -520 * k);
-        gear.knock(dir * 300 * k, -400 * k, k);
+        gear?.knock(dir * 300 * k, -400 * k, k);
         dizzyUntil = now + 2600;
       }
       if (forced === 'stretch' && now > wakeUntil + 900) wakeUntil = now + 1400;
-      if (forced === 'sweat') live.context = 0.9;
       const stretch = now < wakeUntil && !still ? Math.sin(Math.PI * Math.min(1, (1400 - (wakeUntil - now)) / 1400)) : 0;
 
       // Physics at a fixed step, however fast the screen refreshes.
@@ -1246,7 +1324,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       // Draw: drops, body, face — all on the same screen-fixed block grid.
       // Lively moments draw at up to 60 fps, quiet ones at 30; physics keeps
       // its fixed step either way.
-      lively = body.held || !body.grounded || body.drops.length > 0 || bits.list.length > 0 || boxes.list.length > 0 || (!!gear && gear.mode !== 'on') || mood === 'talking' || mood === 'working' || mood === 'needs' || mood === 'done' || mood === 'failed' || guests.length > 0 || helpers > 0 || live.queued > 0 || now < chewUntil || ui.down || now < ui.greet || !!peekAt || !!bubbleAt || now < dizzyUntil || now < heartsUntil || now < bulbUntil || now < wakeUntil || (puddle > 0.01 && puddle < 0.99);
+      lively = body.held || !!chore || tankLevel > 0 || !body.grounded || body.drops.length > 0 || bits.list.length > 0 || boxes.list.length > 0 || (!!gear && gear.mode !== 'on') || mood === 'talking' || mood === 'working' || mood === 'needs' || mood === 'done' || mood === 'failed' || guests.length > 0 || helpers > 0 || live.queued > 0 || now < chewUntil || ui.down || now < ui.greet || !!peekAt || !!bubbleAt || now < dizzyUntil || now < heartsUntil || now < bulbUntil || now < wakeUntil || (puddle > 0.01 && puddle < 0.99);
       if (now - lastDraw >= (lively ? 15 : 32)) {
         lastDraw = now;
         const ratio = devicePixelRatio || 1;
@@ -1264,7 +1342,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         const sy = 1 + breathing - 0.55 * puddle + 0.34 * stretch - 0.06 * settle;
         const entering = !still ? clamp(1 - (now - entranceAt - 190) / 450, 0, 1) : 0;
         const pullingUp = perch !== null && !still ? clamp(1 - (now - perchAt) / 360, 0, 1) : 0;
-        if (perch !== null && ledge) {
+        if (perch !== null && ledge && tankLevel < 0.5) {
           const g = PIXEL * k / 2;
           r.fillStyle = bot.avatar.color;
           for (const side of [-1, 1]) {
@@ -1280,18 +1358,25 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
           }
         }
         const sink = Math.max(depth, entering, pullingUp * 0.38) * (box0.bottom - box0.top + 6 * k);
-        const warped = sx !== 1 || sy !== 1 || sink > 0;
+        // Floating: up off the floor of the tank, with a slow bob and sway.
+        const afloat = tankLevel * tankLevel * (3 - 2 * tankLevel);
+        const lift = afloat * (4.5 + 1.5 * Math.sin(now / 800)) * (PIXEL * k) / 2;
+        const sway = afloat * Math.sin(now / 1250) * 2 * k;
+        const tank = { cx: body.center.x, bottom: box0.bottom, ...tankSize };
+        if (tankLevel > 0) drawTank(r, 'back', tank, now, tankLevel);
+        const warped = sx !== 1 || sy !== 1 || sink > 0 || lift > 0;
         const cx = body.center.x;
         // Peek-a-boo sinks into whatever it stands on: the message box or the floor.
         const clipY = sink > 0 ? box0.bottom : null;
-        if (warped) rec.setWarp({ ox: cx, oy: box0.bottom, sx, sy, dx: 0, dy: sink }, clipY);
+        if (warped) rec.setWarp({ ox: cx, oy: box0.bottom, sx, sy, dx: sway, dy: sink - lift }, clipY);
         drawBody(r, body, bot.avatar.color, stage.solids, stretch);
         // The face moves with the body but keeps its shape.
-        if (warped) rec.setWarp({ ox: 0, oy: 0, sx: 1, sy: 1, dx: 0, dy: (box0.bottom + (body.center.y - box0.bottom) * sy + sink) - body.center.y }, clipY);
+        if (warped) rec.setWarp({ ox: 0, oy: 0, sx: 1, sy: 1, dx: sway, dy: (box0.bottom + (body.center.y - box0.bottom) * sy + sink - lift) - body.center.y }, clipY);
         const gaze = handoff ? look ?? { x: cx, y: box0.top - 60 * k } : mood === 'watching' ? caret : look;
-        drawFace(r, bot, body, { handoff, mood: handoff ? 'idle' : mood, expr: handoff ? 'base' : now < blinkUntil && mood !== 'held' ? 'blink' : expr, gaze, talk: Math.min(1, talk), now, work: mood === 'working' ? work.kind : null, stress, relief: now < reliefUntil, context: live.context, queued: live.queued, chewing: now < chewUntil, waking: now < wakeUntil, accessory,
+        drawFace(r, bot, body, { handoff, mood: handoff ? 'idle' : mood, expr: handoff ? 'base' : now < blinkUntil && mood !== 'held' ? 'blink' : expr, gaze, talk: Math.min(1, talk), now, work: mood === 'working' ? forcedWork ?? work.kind : null, stress, relief: now < reliefUntil, context: forced === 'sweat' ? 0.9 : live.context, queued: live.queued, chewing: now < chewUntil, waking: now < wakeUntil, accessory,
           wheee, grin: now < grinUntil && !still, humming: !still && ((isBusy && !pending && now - grewAt < 2500) || forced === 'talking'), bubble: gum, bulb: now < bulbUntil, hearts: now < heartsUntil && !still, busy: still ? null : chore, busySince, busySide: choreSide, gear: gearPose, float: floater.offset, boxes: boxes.list, busyReach, emit: (kind, x, y, vx, vy, c) => !still && bits.emit(kind, x, y, vx, vy, c), dizzy: now < dizzyUntil && mood !== 'needs', sleepy: puddle });
         rec.setWarp(null);
+        if (tankLevel > 0) drawTank(r, 'front', tank, now, tankLevel);
         drawBits(r, bits.list);
         // Visitors walk in from the right; this chat's own sub-threads stand on the left.
         const room = world.bounds;
@@ -1537,6 +1622,42 @@ function CharactersIcon({ className }: { className?: string }) {
   );
 }
 
+/** Every animation as a button; the one playing is lit, and pressing it again stops it. */
+function TrickButtons() {
+  const state = useSyncExternalStore(subscribeTricks, trickSnapshot);
+  const playing = state.replace('all:', '');
+  const [note, setNote] = useState('');
+  const start = (items: Trick[], all = false) => {
+    // On a phone the sidebar covers the chat: slide it away first, then play.
+    const cover = matchMedia('(max-width: 767px)').matches ? document.querySelector<HTMLElement>('[data-testid="sidebar-mobile-backdrop"][data-state="open"], [data-persistent-drawer-backdrop]') : null;
+    const still = document.documentElement.hasAttribute('data-calm') || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const shown = Array.from(document.querySelectorAll<HTMLElement>('.bc-actor')).some((el) => el.offsetWidth > 0);
+    if (!shown) return setNote(readOff() ? 'Turn Bot characters on first.' : "Open a bot's chat first, so there's a companion to play it.");
+    setNote(still ? 'Calm or Reduce Motion is on, so most of these stay still.' : '');
+    cover?.click();
+    playTricks(items, all, cover ? 450 : 0);
+  };
+  return (
+    <div className="space-y-2 border-t border-border pt-3">
+      <div className="flex items-center justify-between">
+        <span className="text-sm font-medium text-foreground">Animations</span>
+        <button type="button" className="bc-trick" data-on={state ? '' : undefined} onClick={() => (state ? playTricks([]) : start(TRICKS.flatMap((g) => g.items), true))}>{state ? 'Stop' : 'Play all'}</button>
+      </div>
+      {note && <p role="status" className="text-[11px] text-muted-foreground">{note}</p>}
+      {TRICKS.map((group) => (
+        <div key={group.title} role="group" aria-label={group.title}>
+          <div className="mb-1 text-[11px] text-muted-foreground">{group.title}</div>
+          <div className="flex flex-wrap gap-1">
+            {group.items.map((item) => (
+              <button key={item.id} type="button" className="bc-trick" aria-pressed={playing === item.id} data-on={playing === item.id ? '' : undefined} onClick={() => (playing === item.id ? playTricks([]) : start([item]))}>{item.label}</button>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function CharactersPanel({ dismiss }: { dismiss: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
   useSyncExternalStore(subscribeOff, readOff);
@@ -1570,6 +1691,7 @@ function CharactersPanel({ dismiss }: { dismiss: () => void }) {
         Off removes the chat companions and freezes the sidebar avatars, so you can compare energy use. Saved on this device
         {OFF_ON_HOST && isHost() ? '; off by default here on the bb server.' : '.'}
       </p>
+      <TrickButtons />
       <div className="space-y-2 border-t border-border pt-3">
         <div>
           <div className="text-sm font-medium text-foreground">Accessories</div>

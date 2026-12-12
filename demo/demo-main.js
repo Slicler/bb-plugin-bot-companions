@@ -6,9 +6,8 @@ const CELLS = [
   { label: 'Picked up', mood: 'held', name: 'Pip' },
   { label: 'Running a command', mood: 'working', work: 'run', name: 'Pip' },
   { label: 'Reading a file', mood: 'working', work: 'read', name: 'Pip' },
-  { label: 'Searching files', mood: 'working', work: 'search', name: 'Pip' },
-  { label: 'Searching the web', mood: 'working', work: 'web', name: 'Pip' },
-  { label: 'Editing a file', mood: 'working', work: 'edit', name: 'Pip' },
+  { label: 'Searching files: Rubik\'s cube', mood: 'working', work: 'search', busy: 'cube', name: 'Pip' },
+  { label: 'Editing a file: the Matrix', mood: 'working', work: 'edit', busy: 'matrix', name: 'Pip' },
   { label: 'Using another tool', mood: 'working', work: 'tool', name: 'Pip' },
   { label: 'Needs you (a question or approval)', mood: 'needs', name: 'Pip' },
   { label: 'Finished', mood: 'done', name: 'Pip' },
@@ -72,7 +71,7 @@ function frame(now) {
       work: a.work, stress: a.stress || 0, relief: !!a.relief, context: a.context ?? null,
       queued: a.queued ? Math.max(1, a.queued - (a.chew ? Math.floor(now / 2500) % 4 : 0)) : 0,
       chewing: !!a.chew && now % 2500 < 800,
-      accessory: a.accessory,
+      accessory: a.accessory, busy: a.busy, busySince: a.born,
     });
     if (a.minis) {
       const baseY = H - 20;

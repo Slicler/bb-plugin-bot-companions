@@ -1,6 +1,7 @@
 import type { Bot, Work } from './server';
 import type { Drop, SoftBody } from './softbody';
 import { affine, withAlpha, type LayerOptions } from './grid';
+import { cubePhase, drawCube, drawJoystick, drawShades, drawTank as paintTank, drawTerminal, IBAD, STICK, stickPose, TERMINAL, type Tank } from './props';
 import type { Bit, Box, GearPose } from './fx';
 export const SIZE=112.5;
 const BODY_UNIT_PX=9.375; // Original 6.25-unit silhouette × 1.5, independent of block pitch.
@@ -276,8 +277,10 @@ export interface FaceState {
 }
 
 /** Busywork during a long command; a different one each time. */
-export const BUSY = ['hammer', 'build', 'wrench', 'pace', 'scroll', 'type'] as const;
+export const BUSY = ['hammer', 'build', 'pace', 'scroll', 'type', 'cube', 'matrix', 'tank', 'joystick'] as const;
 export type Busy = (typeof BUSY)[number];
+/** Work with a busywork animation of its own, shown straight away. */
+export const WORK_BUSY: Partial<Record<Work, Busy>> = { search: 'cube', web: 'tank', edit: 'matrix' };
 
 /** Only one thing floats above the head at a time, most important first. */
 type Overhead = 'ask' | 'scratch' | 'rain' | 'dizzy' | 'bulb' | 'busy' | 'work' | 'thought' | 'hearts' | 'check' | 'sleep' | 'notes';
@@ -361,9 +364,14 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
     const t = face.now - (face.busySince ?? 0);
     const kind = face.busy;
     eyes = kind === 'pace' ? 'up' : 'dot';
-    const sd = kind === 'type' || kind === 'pace' ? 1 : face.busySide ?? 1;
+    const sd = face.busySide ?? 1;
     if (kind === 'hammer') { dx = sd * 1.4 * U; dy = 1.4 * U; }
-    else if (kind === 'wrench') { dx = sd * 1.4 * U; dy = 0.8 * U; }
+    else if (kind === 'cube') {
+      const { i, solved } = cubePhase(t);
+      if (solved) eyes = 'happy';
+      else { dx = (1.5 * sd + (i % 3 - 1) * 0.5) * U; dy = 1 * U; }
+    } else if (kind === 'tank') { eyes = 'wide'; dx = Math.sin(face.now / 1300) * 1.2 * U; dy = Math.sin(face.now / 1900) * 0.6 * U; }
+    else if (kind === 'joystick') { eyes = 'focused'; dx = stickPose(t).lean * 1.6 * U; }
     else if (kind === 'build') { dx = sd * 1.6 * U; dy = (t % 5000) < 2500 ? 0.6 * U : -0.6 * U; }
     else if (kind === 'scroll') { dx = sd * 1.6 * U + Math.sin(face.now / 240) * 0.5 * U; dy = -1 * U + ((t % 4200) / 4200) * 2.6 * U; }
     else if (kind === 'type') { dx = Math.sin(face.now / 210) * 1.2 * U; dy = 1.6 * U; }
@@ -407,14 +415,20 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
   if (fade.prev && fade.prevAlpha > 0) drawOverhead(ctx, bot, body, { ...face, overhead: fade.prev }, U, k, at.x, eyeY0, eyeX0, fade.prevAlpha);
   if (over && fade.alpha > 0) drawOverhead(ctx, bot, body, { ...face, overhead: over }, U, k, at.x, eyeY0, eyeX0, fade.alpha);
 
-  ctx.fillStyle = '#101713';
+  const doing = over === 'busy' ? face.busy : null;
+  ctx.fillStyle = doing === 'tank' ? IBAD : '#101713';
   const rows = EYES[eyes] ?? EYES.dot;
   const own = EYES[eyes + '-r'];
   // Patterns are drawn as the left eye; the right one is its mirror image.
   const mirrorRight = !own;
   const gear = accessoryFor(bot, face.accessory);
   const wearing = !face.gear || face.gear.attached;
-  if (wearing && gear === 'glasses') {
+  // Neo's shades take the place of the eyes, and of any glasses it already wears.
+  const shades = doing === 'matrix' ? clampN((face.now - (face.busySince ?? 0) - 250) / 350, 0, 1) : 0;
+  const swapped = shades > 0 && (gear === 'glasses' || gear === 'play');
+  if (shades >= 0.9) {
+    // Nothing to see behind them.
+  } else if (wearing && gear === 'glasses' && !swapped) {
     const { g, cx, top } = lensLayout(at.x, at.y + lift - 2 * k, k);
     const rightRows = own ?? rows;
     // Leave breathing room between each expression and the one-cell rims.
@@ -424,7 +438,7 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
     const eyeY = top + 2.5 * g + clampN(dy, -0.2 * g, 0.2 * g);
     pattern(rows, eyeX - 3.5 * g, eyeY, false, size);
     pattern(rightRows, eyeX + 4.5 * g, eyeY, mirrorRight, size);
-  } else if (!(wearing && gear === 'play')) {
+  } else if (swapped || !(wearing && gear === 'play')) {
     pattern(rows, at.x - 12 * ek * wide + dx, at.y + lift - 2 * k + dy);
     pattern(own ?? rows, at.x + 12 * ek * wide + dx, at.y + lift - 2 * k + dy, mirrorRight);
   }
@@ -444,9 +458,11 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
   if (face.wheee) mouth = 'open';
   else if (face.grin && !mouth) mouth = 'smile';
   if (face.handoff) mouth = 'closed';
+  if (doing === 'cube' && !mouth && cubePhase(face.now - (face.busySince ?? 0)).solved) mouth = 'smile';
   if (mouth) pattern(MOUTHS[mouth], at.x + dx * 0.4, at.y + lift + 11 * k + dy * 0.3);
 
-  drawGear(ctx, bot, body, face, U, k, at.x, eyeY0, eyeX0);
+  if (!swapped) drawGear(ctx, bot, body, face, U, k, at.x, eyeY0, eyeX0);
+  if (shades > 0) inLayer(ctx, { shade: false }, () => drawShades(ctx, at.x, eyeY0, (PIXEL * k) / 2, face.now, shades));
 }
 
 // ── Grid layers, fades and timing ───────────────────────────────────────
@@ -536,10 +552,15 @@ export function drawBoxes(ctx: CanvasRenderingContext2D, boxes: Box[]) {
   }
 }
 
+/** The Navigator's tank around the bot: `back` goes behind the body, `front` over it. */
+export function drawTank(ctx: CanvasRenderingContext2D, pass: 'back' | 'front', tank: Tank, now: number, alpha: number) {
+  inLayer(ctx, { shade: false, alpha, seed: 23 }, () => paintTank(ctx, pass, tank, (PIXEL * view.k) / 2, now));
+}
+
 /** Sizes of the busywork props, shared with the app's physics. */
 export function choreSize(k0: number) {
   const g = (PIXEL * k0) / 2; // whole grid cells, so the blocks stay crisp
-  return { anvil: { w: 8 * g, h: 4 * g }, post: { w: 3 * g, h: 8 * g }, block: 4 * g };
+  return { anvil: { w: 8 * g, h: 4 * g }, block: 4 * g };
 }
 
 function drawOverhead(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, face: FaceState, U: number, k: number, ax: number, eyeY: number, eyeX: number, alpha: number) {
@@ -579,8 +600,8 @@ function drawOverhead(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, f
 
 // ── Work props ──────────────────────────────────────────────────────────
 // A little animated prop floats beside the bot while it works: a terminal
-// for commands, a page for reading, a magnifier for searching, a globe for
-// the web, a page with a pencil for edits and a cog for other tools.
+// for commands, a page for reading and a cog for other tools. Searching, the
+// web and edits have whole animations of their own (see WORK_BUSY).
 const PAPER = 'rgba(236, 242, 237, 0.94)';
 const INK = '#101713';
 
@@ -633,31 +654,6 @@ function drawWork(ctx: CanvasRenderingContext2D, work: Prop, cx: number, cy: num
       ctx.fillStyle = withAlpha(ink, i === at ? 1 : 0.3); // the line being read lights up
       cell(ox, oy, 1, 1 + i * 2, len);
     });
-  } else if (work === 'search') {
-    const { ox, oy } = origin(11, 9);
-    // The magnifier sweeps a small circle.
-    const sx = (2 + Math.cos(now / 420) * 1.8) * C;
-    const sy = (0.8 + Math.sin(now / 420) * 1.1) * C;
-    ctx.fillStyle = ink;
-    shape(['.###...', '#...#..', '#...#..', '#...#..', '.###...', '....#..', '.....#.'], ox + sx, oy + sy);
-  } else if (work === 'web') {
-    const { ox, oy } = origin(7, 7);
-    ctx.fillStyle = '#a9cfe0';
-    shape(['..###..', '.#####.', '#######', '#######', '#######', '.#####.', '..###..'], ox, oy);
-    ctx.fillStyle = INK;
-    const m = 1 + (tick(240) % 5); // a meridian rolls across the globe
-    for (let r = 1; r <= 5; r++) if (m > 1 && m < 5 ? true : r > 1 && r < 5) cell(ox, oy, m, r);
-    ctx.fillStyle = withAlpha(INK, 0.5);
-    cell(ox, oy, 0, 3, 7); // the equator
-  } else if (work === 'edit') {
-    const { ox, oy } = origin(9, 7);
-    ctx.fillStyle = ink;
-    const t = tick(150) % 21; // three lines get written in turn
-    const row = Math.floor(t / 7);
-    for (let r = 0; r <= row; r++) cell(ox, oy, 1, 1 + r * 2, r < row ? 6 : Math.min(6, (t % 7) + 1));
-    const end = Math.min(6, (t % 7) + 1);
-    ctx.fillStyle = '#f7e69a';
-    shape(['.#', '#.'], ox + (1 + end) * C, oy + (1 + row * 2 - 1) * C); // the pencil tip
   } else if (work === 'ask') {
     // Needs you: a flashing question mark.
     const { ox, oy } = origin(5, 7);
@@ -1138,28 +1134,33 @@ function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, body: SoftBody, col
       // The blocks themselves are real (drawn with the other boxes); the hand reaches to place them.
       const r = face.busyReach;
       if (r) arm(Math.sign(r.x - ax) || side, 0.5, r.x, r.y);
-    } else if (kind === 'wrench') {
-      // Ratchets a nut on a real post beside it: a slow pull, then a quick reset with a click.
-      const post = boxes.find((x) => x.id === 'post');
-      if (!post || !post.grounded) return;
-      const s = Math.sign(post.x - ax) || 1;
-      const nx = post.x;
-      const ny = post.y - post.h / 2 - 3 * g;
-      const f = (now % 1100) / 1100;
-      const a = f < 0.75 ? -0.55 + ease(f / 0.75) * 0.9 : 0.35 - ((f - 0.75) / 0.25) * 0.9;
-      const L = 18 * k0;
-      const ex = nx - s * Math.cos(a) * L;
-      const ey = ny - Math.sin(a) * L;
-      // A hex nut that visibly turns, and a wrench with an open jaw around it.
+    } else if (kind === 'cube') {
+      // Solves a cube held out to the side, admires it, then mixes it up again.
+      const { i, solved } = cubePhase(t);
+      const x = Math.round((side > 0 ? b.right + 4 * g : b.left - 17 * g) / g) * g;
+      const y = Math.round(b.bottom / g - 13 - (solved ? 3 + Math.sin(now / 160) : 0)) * g;
+      drawCube(ctx, x, y, g, t);
+      const dip = !solved && i % 2 ? 2 : 0; // the hand moves between turns
+      arm(side, 0.6, side > 0 ? x - g : x + 14 * g, y + (4 + dip) * g);
+      if (solved && face.emit && every('cube', 260, now)) face.emit('spark', x + Math.random() * 13 * g, y - 2 * g, (Math.random() * 160 - 80) * k0, -220 * k0, '#f7e69a');
+    } else if (kind === 'matrix') {
+      // Taps away at a terminal of falling code (the shades are part of the face).
+      const w = TERMINAL.w * g;
+      const floor = Math.round(b.bottom / g) * g;
+      const x = Math.round((side > 0 ? b.right + 5 * g : b.left - 5 * g - w) / g) * g;
+      drawTerminal(ctx, x, floor - TERMINAL.h * g, g, t);
+      const kx = side > 0 ? x - 3 * g : x + w - 4 * g;
       ctx.fillStyle = '#8e9a94';
-      rows(Math.floor(now / 1100) % 2 ? ['..##..', '.####.', '######', '######', '.####.', '..##..'] : ['.####.', '######', '######', '######', '######', '.####.'], nx - 3 * g, ny - 3 * g, g);
-      ctx.fillStyle = ink;
-      line(ex, ey, nx - s * 3.5 * g * Math.cos(a), ny - 3.5 * g * Math.sin(a), 2 * g);
-      if (f > 0.75 && f < 0.85) {
-        rect(nx + s * 4 * g, ny - 4 * g, g, g);
-        rect(nx + s * 5 * g, ny - g, g, g);
-      }
-      arm(s, 0.45, ex, ey);
+      rect(kx, floor - 5 * g, 7 * g, g);
+      ctx.fillStyle = '#5c6762';
+      rect(kx, floor - 4 * g, 7 * g, g);
+      arm(side, 0.62, side > 0 ? kx + g : kx + 6 * g, floor - (Math.floor(now / 110) % 2 ? 8 : 7) * g);
+    } else if (kind === 'joystick') {
+      const w = STICK.w * g;
+      const x = Math.round((side > 0 ? b.right + 6 * g : b.left - 6 * g - w) / g) * g;
+      const hand = drawJoystick(ctx, x, Math.round(b.bottom / g) * g, g, t, side, ink);
+      arm(side, 0.5, hand.x - side * 2.5 * g, hand.y);
+      if (face.emit && every('score', 2300, now)) for (let i = 0; i < 5; i++) face.emit('spark', x + w / 2, b.bottom - 8 * g, (Math.random() * 240 - 120) * k0, -(180 + Math.random() * 160) * k0, '#f7e69a');
     } else if (kind === 'pace') {
       // A hand to the chin while it paces (the steps themselves come from the app).
       arm(1, 0.62, b.right + 2 * k0, eyeY + 8 * k0);
