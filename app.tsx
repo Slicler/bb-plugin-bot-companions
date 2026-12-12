@@ -315,6 +315,17 @@ function launch(body: SoftBody, from: { x: number; y: number }, to: { x: number;
   }
 }
 
+/** Carry the whole body sideways a little without disturbing how it moves. */
+function walkBody(body: SoftBody, dx: number) {
+  body.wake();
+  body.frame.cx += dx;
+  body.faceAt.x += dx;
+  for (const p of body.particles) {
+    p.x += dx;
+    p.gx += dx;
+  }
+}
+
 /** Shift the whole body by (dx, dy), stopped. */
 function moveBody(body: SoftBody, dx: number, dy: number) {
   body.wake();
@@ -391,16 +402,16 @@ const TRICKS: { title: string; items: Trick[] }[] = [
     { id: 'bulb', label: 'Lightbulb', ms: 1400 },
     { id: 'run', label: 'Command', ms: 4000 },
     { id: 'read', label: 'Reading', ms: 4000 },
-    { id: 'tool', label: 'Gear', ms: 4000 },
+    { id: 'tool', label: 'Gears', ms: 4000 },
   ] },
   { title: 'Busywork', items: [
     { id: 'cube', label: "Rubik's cube", ms: 5600 },
     { id: 'matrix', label: 'Matrix', ms: 6000 },
     { id: 'tank', label: 'Spice tank', ms: 7000 },
     { id: 'joystick', label: 'Joystick', ms: 5500 },
-    { id: 'hammer', label: 'Hammer', ms: 5000 },
+    { id: 'hammer', label: 'Forging', ms: 6300 },
     { id: 'build', label: 'Blocks', ms: 5500 },
-    { id: 'pace', label: 'Pacing', ms: 6000 },
+    { id: 'pace', label: 'Pacing', ms: 7500 },
     { id: 'scroll', label: 'Scroll', ms: 4200 },
     { id: 'type', label: 'Typing', ms: 4000 },
   ] },
@@ -685,7 +696,9 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     let busyReach: { x: number; y: number } | null = null;
     let busySince = 0;
     let busyNext = Math.floor(Math.random() * BUSY.length);
-    let nextPace = 0;
+    let paceWait = 0;
+    let paceLevel = 0; // 0..1, up on its feet
+    let walked = 0; // distance, for the stride
     let tankLevel = 0; // 0..1, the Navigator's tank forming around it
     let tankSize = { hw: 0, h: 0 };
     let paceDir = 1;
@@ -1120,14 +1133,13 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         chore = nextBusy;
         choreFromWork = !!nextBusy && !forcedBusy && nextBusy === ownBusy;
         busySince = now;
-        paceHome = 0;
       }
       // Busywork goes on whichever side has room: away from the message box and the window edge.
       let choreSide: 1 | -1 = 1;
       if (chore) {
         const solid = world.solids[0];
         const cb = body.bbox();
-        const room = (chore === 'matrix' ? 92 : chore === 'joystick' ? 80 : 70) * k;
+        const room = (chore === 'matrix' ? 92 : chore === 'hammer' ? 100 : chore === 'joystick' ? 80 : 70) * k;
         const blockedR = innerWidth - cb.right < room || (!!solid && cb.bottom > solid.top + 8 * k && cb.right <= solid.left + 4 * k && solid.left - cb.right < room);
         const blockedL = cb.left < room || (!!solid && cb.bottom > solid.top + 8 * k && cb.left >= solid.right - 4 * k && cb.left - solid.right < room);
         if (blockedR && !blockedL) choreSide = -1;
@@ -1141,7 +1153,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
           const cb = body.bbox();
           const S = choreSize(k);
           choreAnchorX = choreSide > 0 ? cb.right + 22 * k : cb.left - 22 * k;
-          if (chore === 'hammer') boxes.add('anvil', choreAnchorX, cb.top, S.anvil.w, S.anvil.h, '#c4cec8');
+          if (chore === 'hammer') boxes.add(choreSide > 0 ? 'anvil' : 'anvil-left', choreSide > 0 ? cb.right + S.anvil.reach : cb.left - S.anvil.reach, cb.top, S.anvil.w, S.anvil.h, '#7d8a85');
         }
       }
       busyReach = null;
@@ -1176,21 +1188,43 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         }
         if (t >= 4900) boxes.clear();
       }
-      // Pacing: small steps back and forth on whatever it's standing on.
-      if (chore === 'pace' && perch === null && body.grounded && !body.held && !ui.down && !still && now > nextPace) {
-        if (!paceHome) paceHome = body.center.x;
-        const off = body.center.x - paceHome;
-        if (Math.abs(off) > 20 * k) paceDir = -Math.sign(off);
-        const solid = world.solids[0];
-        const cb = body.bbox();
-        const half = (cb.right - cb.left) / 2;
-        const nx = body.center.x + paceDir * 16 * k;
-        const onTop = !!solid && cb.bottom <= solid.top + 8 * k;
-        const fits = !solid || (onTop ? nx - half > solid.left && nx + half < solid.right : nx + half < solid.left - 4 * k || nx - half > solid.right + 4 * k);
-        if (fits) body.impulse(paceDir * 70 * k, -80 * k);
-        else paceDir = -paceDir;
-        nextPace = now + (Math.random() < 0.25 ? 2200 : 950);
+      // Pacing: a steady walk back and forth, stopping to think at each end, then back home.
+      const free = body.grounded && !body.held && !ui.down && !still && !launching;
+      if (!paceHome && chore === 'pace' && free) {
+        paceHome = body.center.x;
+        paceWait = now + 350;
       }
+      if (body.held || ui.down || ui.reset) paceHome = 0;
+      let walking = 0;
+      if (paceHome && free && (chore === 'pace' || !chore)) {
+        const off = body.center.x - paceHome;
+        if (chore !== 'pace') {
+          if (Math.abs(off) < 2 * k) paceHome = 0;
+          else paceDir = off > 0 ? -1 : 1;
+        }
+        if (paceHome && now > paceWait) {
+          let dx = paceDir * 62 * k * dt;
+          if (chore !== 'pace') dx = Math.sign(dx) * Math.min(Math.abs(dx), Math.abs(off));
+          const solid = world.solids[0];
+          const cb = body.bbox();
+          const half = (cb.right - cb.left) / 2;
+          const nx = body.center.x + dx;
+          const onTop = !!solid && cb.bottom <= solid.top + 8 * k;
+          const inside = nx - half > world.bounds.left + 2 && nx + half < world.bounds.right - 2;
+          const fits = inside && (!solid || (onTop ? nx - half > solid.left && nx + half < solid.right : nx + half < solid.left - 4 * k || nx - half > solid.right + 4 * k));
+          if (!fits && chore !== 'pace') paceHome = 0; // can't get back there: stay put
+          else if (!fits || (chore === 'pace' && off * paceDir > 62 * k)) {
+            paceDir = paceDir > 0 ? -1 : 1;
+            paceWait = now + 650;
+          } else {
+            walking = dx;
+            walked += Math.abs(dx);
+            if (perch !== null && solid) perch = clamp(perch + dx / Math.max(1, solid.right - solid.left), 0, 1);
+            else walkBody(body, dx);
+          }
+        }
+      }
+      paceLevel = clamp(paceLevel + (paceHome && free && (chore === 'pace' || !chore) ? dt / 0.25 : -dt / 0.2), 0, 1);
       // The Navigator's tank forms around it (and crumbles when something else needs the room).
       const inTank = chore === 'tank' && !still && !body.held && !ui.down && stress < 2 && now >= dizzyUntil && now >= heartsUntil;
       if (inTank && tankLevel === 0) {
@@ -1324,7 +1358,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       // Draw: drops, body, face — all on the same screen-fixed block grid.
       // Lively moments draw at up to 60 fps, quiet ones at 30; physics keeps
       // its fixed step either way.
-      lively = body.held || !!chore || tankLevel > 0 || !body.grounded || body.drops.length > 0 || bits.list.length > 0 || boxes.list.length > 0 || (!!gear && gear.mode !== 'on') || mood === 'talking' || mood === 'working' || mood === 'needs' || mood === 'done' || mood === 'failed' || guests.length > 0 || helpers > 0 || live.queued > 0 || now < chewUntil || ui.down || now < ui.greet || !!peekAt || !!bubbleAt || now < dizzyUntil || now < heartsUntil || now < bulbUntil || now < wakeUntil || (puddle > 0.01 && puddle < 0.99);
+      lively = body.held || !!chore || tankLevel > 0 || paceLevel > 0 || !body.grounded || body.drops.length > 0 || bits.list.length > 0 || boxes.list.length > 0 || (!!gear && gear.mode !== 'on') || mood === 'talking' || mood === 'working' || mood === 'needs' || mood === 'done' || mood === 'failed' || guests.length > 0 || helpers > 0 || live.queued > 0 || now < chewUntil || ui.down || now < ui.greet || !!peekAt || !!bubbleAt || now < dizzyUntil || now < heartsUntil || now < bulbUntil || now < wakeUntil || (puddle > 0.01 && puddle < 0.99);
       if (now - lastDraw >= (lively ? 15 : 32)) {
         lastDraw = now;
         const ratio = devicePixelRatio || 1;
@@ -1342,7 +1376,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         const sy = 1 + breathing - 0.55 * puddle + 0.34 * stretch - 0.06 * settle;
         const entering = !still ? clamp(1 - (now - entranceAt - 190) / 450, 0, 1) : 0;
         const pullingUp = perch !== null && !still ? clamp(1 - (now - perchAt) / 360, 0, 1) : 0;
-        if (perch !== null && ledge && tankLevel < 0.5) {
+        if (perch !== null && ledge && tankLevel < 0.5 && paceLevel === 0) {
           const g = PIXEL * k / 2;
           r.fillStyle = bot.avatar.color;
           for (const side of [-1, 1]) {
@@ -1360,10 +1394,24 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         const sink = Math.max(depth, entering, pullingUp * 0.38) * (box0.bottom - box0.top + 6 * k);
         // Floating: up off the floor of the tank, with a slow bob and sway.
         const afloat = tankLevel * tankLevel * (3 - 2 * tankLevel);
-        const lift = afloat * (4.5 + 1.5 * Math.sin(now / 800)) * (PIXEL * k) / 2;
+        const cell = (PIXEL * k) / 2;
+        const stride = walked / (9 * k);
+        const lift = afloat * (4.5 + 1.5 * Math.sin(now / 800)) * cell + paceLevel * (2 + (walking ? Math.abs(Math.sin(stride)) * 1.2 : 0)) * cell;
         const sway = afloat * Math.sin(now / 1250) * 2 * k;
         const tank = { cx: body.center.x, bottom: box0.bottom, ...tankSize };
         if (tankLevel > 0) drawTank(r, 'back', tank, now, tankLevel);
+        if (paceLevel > 0.2) {
+          // Two little feet, stepping in turn while it walks.
+          const ground = Math.round(box0.bottom / cell) * cell;
+          r.fillStyle = bot.avatar.color;
+          for (const side of [-1, 1]) {
+            const swing = walking ? Math.sin(stride + (side > 0 ? Math.PI : 0)) : 0;
+            const up = walking && Math.cos(stride + (side > 0 ? Math.PI : 0)) * paceDir > 0.35 ? 1 : 0;
+            const fx = Math.round(body.center.x / cell + side * 3.5 + swing * 2) * cell;
+            r.fillRect(fx - cell, ground - (4 + up) * cell, 2 * cell, 4 * cell);
+            r.fillRect(fx - (paceDir > 0 ? 1 : 2) * cell, ground - (1 + up) * cell, 3 * cell, cell);
+          }
+        }
         const warped = sx !== 1 || sy !== 1 || sink > 0 || lift > 0;
         const cx = body.center.x;
         // Peek-a-boo sinks into whatever it stands on: the message box or the floor.
@@ -1374,7 +1422,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         if (warped) rec.setWarp({ ox: 0, oy: 0, sx: 1, sy: 1, dx: sway, dy: (box0.bottom + (body.center.y - box0.bottom) * sy + sink - lift) - body.center.y }, clipY);
         const gaze = handoff ? look ?? { x: cx, y: box0.top - 60 * k } : mood === 'watching' ? caret : look;
         drawFace(r, bot, body, { handoff, mood: handoff ? 'idle' : mood, expr: handoff ? 'base' : now < blinkUntil && mood !== 'held' ? 'blink' : expr, gaze, talk: Math.min(1, talk), now, work: mood === 'working' ? forcedWork ?? work.kind : null, stress, relief: now < reliefUntil, context: forced === 'sweat' ? 0.9 : live.context, queued: live.queued, chewing: now < chewUntil, waking: now < wakeUntil, accessory,
-          wheee, grin: now < grinUntil && !still, humming: !still && ((isBusy && !pending && now - grewAt < 2500) || forced === 'talking'), bubble: gum, bulb: now < bulbUntil, hearts: now < heartsUntil && !still, busy: still ? null : chore, busySince, busySide: choreSide, gear: gearPose, float: floater.offset, boxes: boxes.list, busyReach, emit: (kind, x, y, vx, vy, c) => !still && bits.emit(kind, x, y, vx, vy, c), dizzy: now < dizzyUntil && mood !== 'needs', sleepy: puddle });
+          wheee, grin: now < grinUntil && !still, humming: !still && ((isBusy && !pending && now - grewAt < 2500) || forced === 'talking'), bubble: gum, bulb: now < bulbUntil, hearts: now < heartsUntil && !still, busy: still ? null : chore, busySince, busySide: chore === 'pace' ? (paceDir as 1 | -1) : choreSide, gear: gearPose, float: floater.offset, boxes: boxes.list, busyReach, emit: (kind, x, y, vx, vy, c) => !still && bits.emit(kind, x, y, vx, vy, c), dizzy: now < dizzyUntil && mood !== 'needs', sleepy: puddle });
         rec.setWarp(null);
         if (tankLevel > 0) drawTank(r, 'front', tank, now, tankLevel);
         drawBits(r, bits.list);

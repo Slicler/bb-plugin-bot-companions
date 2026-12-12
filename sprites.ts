@@ -1,7 +1,7 @@
 import type { Bot, Work } from './server';
 import type { Drop, SoftBody } from './softbody';
 import { affine, withAlpha, type LayerOptions } from './grid';
-import { cubePhase, drawCube, drawJoystick, drawShades, drawTank as paintTank, drawTerminal, IBAD, STICK, stickPose, TERMINAL, type Tank } from './props';
+import { ANVIL, cubePhase, drawGears, drawGlove, drawGoggles, drawPiece, drawSledge, forgePhase, drawCube, drawJoystick, drawShades, drawTank as paintTank, drawTerminal, IBAD, STICK, stickPose, TERMINAL, type Tank } from './props';
 import type { Bit, Box, GearPose } from './fx';
 export const SIZE=112.5;
 const BODY_UNIT_PX=9.375; // Original 6.25-unit silhouette × 1.5, independent of block pitch.
@@ -365,7 +365,13 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
     const kind = face.busy;
     eyes = kind === 'pace' ? 'up' : 'dot';
     const sd = face.busySide ?? 1;
-    if (kind === 'hammer') { dx = sd * 1.4 * U; dy = 1.4 * U; }
+    if (kind === 'hammer') {
+      dx = sd * 1.4 * U;
+      dy = 1.2 * U;
+      const { hit, f, cooling } = forgePhase(t);
+      if (hit && f < 0.95) eyes = 'blink'; // flinches at each blow
+      else if (cooling) eyes = 'happy';
+    }
     else if (kind === 'cube') {
       const { i, solved } = cubePhase(t);
       if (solved) eyes = 'happy';
@@ -377,6 +383,7 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
     else if (kind === 'type') { dx = Math.sin(face.now / 210) * 1.2 * U; dy = 1.6 * U; }
     else if (kind === 'pace') {
       dy = -1.2 * U;
+      dx = sd * 1.5 * U;
       if (t % 3400 > 2900) { eyes = 'happy'; dy = 0.8 * U; } // a little nod
     }
   } else if (face.bubble != null) eyes = face.bubble > 0.6 && face.bubble < 0.8 ? 'surprised' : 'blink';
@@ -425,10 +432,18 @@ export function drawFace(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody
   const wearing = !face.gear || face.gear.attached;
   // Neo's shades take the place of the eyes, and of any glasses it already wears.
   const shades = doing === 'matrix' ? clampN((face.now - (face.busySince ?? 0) - 250) / 350, 0, 1) : 0;
-  const swapped = shades > 0 && (gear === 'glasses' || gear === 'play');
+  // Blacksmith's goggles, with the eyes still showing through.
+  const goggles = doing === 'hammer' ? clampN((face.now - (face.busySince ?? 0) - 100) / 350, 0, 1) : 0;
+  const swapped = (shades > 0 || goggles > 0) && (gear === 'glasses' || gear === 'play');
+  if (goggles > 0) {
+    const { g, cx, top } = lensLayout(at.x, eyeY0, k);
+    const outline = armOutline(body);
+    inLayer(ctx, { shade: false }, () => drawGoggles(ctx, cx, top, g, outline.edge(-1, eyeY0).x + g, outline.edge(1, eyeY0).x - g, goggles, forgePhase(face.now - (face.busySince ?? 0)).hit));
+    ctx.fillStyle = '#101713';
+  }
   if (shades >= 0.9) {
     // Nothing to see behind them.
-  } else if (wearing && gear === 'glasses' && !swapped) {
+  } else if (goggles >= 0.9 || (wearing && gear === 'glasses' && !swapped)) {
     const { g, cx, top } = lensLayout(at.x, at.y + lift - 2 * k, k);
     const rightRows = own ?? rows;
     // Leave breathing room between each expression and the one-cell rims.
@@ -547,7 +562,14 @@ export function drawBoxes(ctx: CanvasRenderingContext2D, boxes: Box[]) {
   for (const b of boxes) {
     inLayer(ctx, { xf: affine(b.x, b.y, b.angle), alpha: b.alpha, seed: b.id.length * 31 }, () => {
       ctx.fillStyle = b.color;
-      ctx.fillRect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h);
+      if (b.id.startsWith('anvil')) {
+        const g = b.w / 14;
+        const flip = b.id === 'anvil-left';
+        const draw = (r: number) => [...ANVIL[r]].forEach((ch, c) => ch === '#' && ctx.fillRect(b.x - b.w / 2 + (flip ? 13 - c : c) * g, b.y - b.h / 2 + r * g, g, g));
+        for (let r = 1; r < 8; r++) draw(r);
+        ctx.fillStyle = '#b4bfba'; // the polished face
+        draw(0);
+      } else ctx.fillRect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h);
     });
   }
 }
@@ -560,7 +582,7 @@ export function drawTank(ctx: CanvasRenderingContext2D, pass: 'back' | 'front', 
 /** Sizes of the busywork props, shared with the app's physics. */
 export function choreSize(k0: number) {
   const g = (PIXEL * k0) / 2; // whole grid cells, so the blocks stay crisp
-  return { anvil: { w: 8 * g, h: 4 * g }, block: 4 * g };
+  return { anvil: { w: 14 * g, h: 8 * g, reach: 18 * g }, block: 4 * g };
 }
 
 function drawOverhead(ctx: CanvasRenderingContext2D, bot: Bot, body: SoftBody, face: FaceState, U: number, k: number, ax: number, eyeY: number, eyeX: number, alpha: number) {
@@ -679,15 +701,7 @@ function drawWork(ctx: CanvasRenderingContext2D, work: Prop, cx: number, cy: num
     }
     ctx.globalAlpha = 1;
   } else {
-    const { ox, oy } = origin(7, 7);
-    ctx.fillStyle = ink;
-    shape(
-      tick(300) % 2
-        ? ['..#.#..', '.#####.', '##...##', '.#...#.', '##...##', '.#####.', '..#.#..']
-        : ['#.....#', '.#####.', '.#...#.', '.#...#.', '.#...#.', '.#####.', '#.....#'],
-      ox,
-      oy,
-    );
+    drawGears(ctx, cx, cy, C / 2, now, ink);
   }
 }
 
@@ -1108,28 +1122,23 @@ function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, body: SoftBody, col
   const boxes = face.boxes ?? [];
   const sq = face.squash ?? { sx: 1, sy: 1 };
 
+  let forge: { s: 1 | -1; x: number; y: number; hx: number; tx: number; ty: number } | null = null;
+
   inLayer(ctx, { alpha, seed: 5 }, () => {
     if (kind === 'hammer') {
-      // Taps a real block resting beside it; sparks fly off each hit.
-      const blk = boxes.find((x) => x.id === 'anvil');
+      // Forges a glowing blade on a real anvil: tongs in one glove, a sledge in the other.
+      const blk = boxes.find((x) => x.id.startsWith('anvil') && !x.dying);
       if (!blk || !blk.grounded) return;
-      const s = Math.sign(blk.x - ax) || 1;
+      const s: 1 | -1 = blk.x > ax ? 1 : -1;
       const top = blk.y - blk.h / 2;
-      const f = (now % 700) / 700;
-      const lift = (f < 0.72 ? ease(f / 0.72) : 1 - (f - 0.72) / 0.28) * 18 * k;
-      const hx = blk.x - s * blk.w * 0.1;
-      const hy = top - 2 * g - lift;
-      const e = edge(s, 0.55);
-      const gx = e.x + (hx - e.x) * 0.6;
-      const gy = e.y + (hy - e.y) * 0.6;
-      ctx.fillStyle = ink;
-      line(gx, gy, hx, hy, g);
-      ctx.fillStyle = '#8e9a94';
-      rows(['######', '#######', '######'], hx - 3 * g, hy - 1.5 * g, g);
-      arm(s, 0.55, gx, gy);
-      if (f > 0.72 && face.emit && every('hammer', 700, now - 0.72 * 700)) {
-        for (let i = 0; i < 4; i++) face.emit('spark', hx + s * U, top - 1, (s * (40 + Math.random() * 140) - 30) * k0, -(160 + Math.random() * 180) * k0, '#f7e69a');
-      }
+      const face = blk.x - s * g; // the flat of the anvil; the horn is on the far side
+      drawPiece(ctx, face, top, g, now, t, s);
+      const tx = edge(s, 0.6).x + s * g;
+      forge = { s, x: edge(s, 0.4).x + s * 4 * g, y: top - 6.5 * g, hx: face, tx, ty: top + g };
+      ctx.fillStyle = '#5c6762';
+      line(tx, top + g, face - s * 4 * g, top - 1.5 * g, g);
+      arm(s, 0.7, tx - s * 2 * g, top + g);
+      arm(s, 0.38, forge.x - s * 2 * g, forge.y);
     } else if (kind === 'build') {
       // The blocks themselves are real (drawn with the other boxes); the hand reaches to place them.
       const r = face.busyReach;
@@ -1163,7 +1172,7 @@ function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, body: SoftBody, col
       if (face.emit && every('score', 2300, now)) for (let i = 0; i < 5; i++) face.emit('spark', x + w / 2, b.bottom - 8 * g, (Math.random() * 240 - 120) * k0, -(180 + Math.random() * 160) * k0, '#f7e69a');
     } else if (kind === 'pace') {
       // A hand to the chin while it paces (the steps themselves come from the app).
-      arm(1, 0.62, b.right + 2 * k0, eyeY + 8 * k0);
+      arm(side, 0.62, side > 0 ? b.right + 2 * k0 : b.left - 2 * k0, eyeY + 8 * k0);
     } else if (kind === 'scroll') {
       // A long scroll unrolls downward as it reads, then rolls back up. It floats, so it trails a little.
       const fo = face.float ?? { x: 0, y: 0 };
@@ -1212,4 +1221,18 @@ function drawBusy(ctx: CanvasRenderingContext2D, kind: Busy, body: SoftBody, col
       ctx.fillStyle = color;
       for (const [side, y, x2, y2] of arms) outline.draw(ctx, side, y, x2, y2, grow);
     });
+
+  // The sledge swings about the glove that holds it, in front of the arms.
+  const fg = forge as { s: 1 | -1; x: number; y: number; hx: number; tx: number; ty: number } | null;
+  if (fg) {
+    const { swing, hit, cooling } = forgePhase(t);
+    inLayer(ctx, { xf: affine(fg.x, fg.y, -fg.s * swing * 1.15), alpha, seed: 6 }, () => drawSledge(ctx, fg.x, fg.y, g, Math.abs(fg.hx - fg.x), fg.s));
+    inLayer(ctx, { alpha, seed: 7 }, () => {
+      drawGlove(ctx, fg.x, fg.y, g, fg.s);
+      drawGlove(ctx, fg.tx, fg.ty, g, fg.s);
+    });
+    if (hit && face.emit && every('hammer', 400, now))
+      for (let i = 0; i < 8; i++) face.emit('spark', fg.hx + (Math.random() * 8 - 4) * g, fg.ty - 4 * g, (Math.random() * 320 - 160) * k0, -(120 + Math.random() * 240) * k0, i % 3 ? '#ff9a6b' : '#fff0b8');
+    if (cooling && face.emit && every('steam', 120, now)) face.emit('spark', fg.hx + (Math.random() * 10 - 5) * g, fg.ty - 5 * g, (Math.random() * 40 - 20) * k0, -170 * k0, 'rgba(226, 236, 231, 0.8)');
+  }
 }

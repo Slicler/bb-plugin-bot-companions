@@ -239,3 +239,113 @@ export function drawJoystick(ctx: Ctx, x: number, floor: number, g: number, t: n
   ctx.fillRect(at(2, 3), y + g, 3 * g, g);
   return { x: sx + tip * g, y: y - 7.5 * g };
 }
+
+// ── Forge ───────────────────────────────────────────────────────────────
+const BEAT = 700;
+const STRIKE = 0.8; // when in the beat the hammer lands
+const BEATS = 8;
+/** One piece of work: six blows take an ingot to a blade, then it cools for two beats. */
+export function forgePhase(t: number) {
+  const at = Math.max(0, t - 450);
+  const beat = Math.floor(at / BEAT) % BEATS;
+  const f = (at % BEAT) / BEAT;
+  const cooling = beat >= 6;
+  const back = f < 0.58 ? ease(f / 0.58) : f < 0.7 ? 1 : f < STRIKE ? 1 - ((f - 0.7) / (STRIKE - 0.7)) ** 2 : 0.1 * Math.sin(((f - STRIKE) / (1 - STRIKE)) * Math.PI);
+  const blows = beat + (f >= STRIKE ? 1 : 0);
+  return { swing: t < 450 ? 0 : cooling ? 0.45 : back, hit: !cooling && f >= STRIKE, f, cooling, cool: cooling ? (beat - 6 + f) / 2 : 0, stage: blows < 2 ? 0 : blows < 4 ? 1 : 2 };
+}
+export const ANVIL = [
+  '############..',
+  '##############',
+  '.###########..',
+  '....######....',
+  '.....####.....',
+  '.....####.....',
+  '...########...',
+  '..##########..',
+];
+const HOT = ['#fff0b8', '#ff9a6b', '#ee4b3a', '#c9332b'];
+const COLD = ['#dfe6e2', '#b4bfba', '#9aa7a0', '#7d8a85'];
+const PIECES = [
+  ['.#####.', '#######', '#######'],
+  ['.#########.', '###########'],
+  ['#..########..', '############.', '#..########..'],
+];
+/** The piece on the anvil, its bottom row resting at (cx, top). */
+export function drawPiece(ctx: Ctx, cx: number, top: number, g: number, now: number, t: number, side: 1 | -1) {
+  const { hit, cool, stage } = forgePhase(t);
+  const rows = PIECES[stage];
+  const w = rows[0].length;
+  const x0 = Math.round(cx / g - w / 2);
+  const y0 = Math.round(top / g) - rows.length;
+  rows.forEach((row, r) =>
+    [...row].forEach((ch, c) => {
+      if (ch !== '#') return;
+      // Hottest in the middle, shimmering; cools from the ends inwards.
+      const far = Math.abs(c - (w - 1) / 2) / (w / 2);
+      const heat = far + 0.22 * Math.sin(now / 170 + c * 1.7 + r * 2) - (hit ? 0.35 : 0);
+      const shade = heat < 0.15 ? 0 : heat < 0.5 ? 1 : heat < 0.9 ? 2 : 3;
+      ctx.fillStyle = (cool * 1.5 > 1 - far ? COLD : HOT)[shade];
+      ctx.fillRect((x0 + (side > 0 ? c : w - 1 - c)) * g, (y0 + r) * g, g, g);
+    }),
+  );
+}
+/** A sledge held at (x, y), pointing sideways; the caller tilts it. */
+export function drawSledge(ctx: Ctx, x: number, y: number, g: number, reach: number, side: 1 | -1) {
+  ctx.fillStyle = '#d9b98a';
+  ctx.fillRect(side > 0 ? x - 2 * g : x - reach, y - g, reach + 2 * g, 2 * g);
+  const hx = x + side * reach;
+  ctx.fillStyle = '#95a39d';
+  ctx.fillRect(hx - 3 * g, y - 5 * g, 7 * g, 10 * g);
+  ctx.fillStyle = '#c4cec8';
+  ctx.fillRect(hx - 3 * g, y - 5 * g, 7 * g, 2 * g);
+  ctx.fillRect(hx - 3 * g, y + 3 * g, 7 * g, 2 * g);
+}
+/** A chunky leather glove centred at (x, y), its cuff towards the body. */
+export function drawGlove(ctx: Ctx, x: number, y: number, g: number, side: 1 | -1) {
+  ctx.fillStyle = '#8a5a3c';
+  ctx.fillRect(x - 2 * g, y - 2 * g, 4 * g, 4 * g);
+  ctx.fillStyle = '#d8b48c';
+  ctx.fillRect(side > 0 ? x - 3 * g : x + 2 * g, y - 2 * g, g, 4 * g);
+}
+/** Round-cornered goggles; same lens spots as the glasses, so the eyes sit inside. `drop` 0..1 slides them on. */
+export function drawGoggles(ctx: Ctx, cx: number, top: number, g: number, left: number, right: number, drop: number, glow: boolean) {
+  top -= Math.round((1 - ease(drop)) * 7) * g;
+  ctx.fillStyle = '#4a3527';
+  ctx.fillRect(left, top + 2 * g, right - left, 2 * g);
+  ctx.fillStyle = glow ? '#ffc9a3' : '#b9d6c6';
+  for (const x of [cx - 6 * g, cx + 2 * g]) ctx.fillRect(x, top + g, 5 * g, 3 * g);
+  ctx.fillStyle = '#c9a96a';
+  for (const x of [cx - 7 * g, cx + g]) {
+    ctx.fillRect(x + g, top, 5 * g, g);
+    ctx.fillRect(x + g, top + 4 * g, 5 * g, g);
+    ctx.fillRect(x, top + g, g, 3 * g);
+    ctx.fillRect(x + 6 * g, top + g, g, 3 * g);
+  }
+  ctx.fillRect(cx, top + 2 * g, g, g);
+}
+
+// ── Gears ───────────────────────────────────────────────────────────────
+/** Two meshed gears, centred on (cx, cy): the small one turns faster, the other way. */
+export function drawGears(ctx: Ctx, cx: number, cy: number, g: number, now: number, ink: string) {
+  const turn = (Math.floor(now / 70) * 70) / 1500; // small ticks keep the blocks steady
+  const along = -0.62; // the small gear sits up and to the right
+  const R = 5.6, r = 3.9, big = 8, small = 5;
+  const gap = R + r + 0.2;
+  const ax = cx / g - 3.2, ay = cy / g + 1.8;
+  const gear = (x: number, y: number, rad: number, teeth: number, angle: number, hole: number, colour: string) => {
+    const gx = Math.round(x), gy = Math.round(y);
+    ctx.fillStyle = colour;
+    const n = Math.ceil(rad + 2);
+    for (let j = -n; j <= n; j++)
+      for (let i = -n; i <= n; i++) {
+        const d = Math.hypot(i, j);
+        const tooth = Math.cos((Math.atan2(j, i) - angle) * teeth) > 0.05;
+        if (d >= hole && d <= rad + (tooth ? 1.25 : -0.75)) ctx.fillRect((gx + i) * g, (gy + j) * g, g, g);
+      }
+  };
+  gear(ax, ay, R, big, turn, 2.1, ink);
+  // Mesh: where the big one has a tooth on the line between them, the small one has a gap.
+  const phase = (along - turn) * big;
+  gear(ax + Math.cos(along) * gap, ay + Math.sin(along) * gap, r, small, along + Math.PI + (phase + Math.PI) / small, 1.3, '#8fd1a0');
+}
