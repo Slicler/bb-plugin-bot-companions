@@ -1,11 +1,11 @@
 .bc-toggle {display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:0;background:transparent;border-radius:6px;cursor:pointer;padding:0}
 .bc-toggle:hover{background:var(--muted)}
 .bc-toggle img{width:28px;height:28px;image-rendering:pixelated}
-.bc-actor{transition:none!important;position:fixed;left:0;top:0;display:none;width:112.5px;height:112.5px;padding:0;border:0;background:transparent;z-index:35;cursor:grab;touch-action:none;user-select:none;outline-offset:3px;isolation:isolate}
+.bc-actor{transition:none!important;position:fixed;left:0;top:0;display:none;width:100px;height:100px;transform-origin:0 0;padding:0;border:0;background:transparent;z-index:35;cursor:grab;touch-action:none;user-select:none;outline-offset:3px;isolation:isolate}
 .bc-actor:active{cursor:grabbing}
 .bc-actor canvas{display:block;width:112.5px;height:112.5px;image-rendering:pixelated;pointer-events:none}
 .bc-shadow{display:none}
-.bc-bubble{position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);font:11px ui-monospace,monospace;white-space:nowrap;color:var(--foreground,#dfe2d6);text-shadow:0 1px 2px var(--background,#16211d),0 0 6px var(--background,#16211d);padding:3px 6px;opacity:0;pointer-events:none}
+.bc-bubble{position:absolute;transform-origin:50% 100%;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);font:11px ui-monospace,monospace;white-space:nowrap;color:var(--foreground,#dfe2d6);text-shadow:0 1px 2px var(--background,#16211d),0 0 6px var(--background,#16211d);padding:3px 6px;opacity:0;pointer-events:none}
 .bc-bubble[data-visible=true],.bc-actor:hover .bc-bubble,.bc-actor:focus-visible .bc-bubble{opacity:1}
 
 .bc-trail{position:fixed;left:0;top:0;pointer-events:none;z-index:34;width:0;height:0;image-rendering:pixelated;will-change:transform;contain:strict}

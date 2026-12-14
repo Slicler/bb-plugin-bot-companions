@@ -51,18 +51,10 @@ export function restParticles(shape: string, spacing: number, k = 1): { x: numbe
   return out;
 }
 
-/**
- * Fill every grid cell whose metaball field (summed from the particles)
- * crosses the threshold. The grid is fixed to the screen, so the body is
- * always made of the same square blocks and its edge crawls cell by cell as
- * it moves and deforms, like liquid pixels.
- */
-export function drawBody(ctx: CanvasRenderingContext2D, body: SoftBody, color: string, solids: { left: number; top: number; right: number; bottom: number }[] = [], stretch = 0) {
-  const cell = PIXEL * view.k;
+function bodyRuns(body: SoftBody, solids: { left: number; right: number; top: number; bottom: number }[], cell: number, scale: number) {
   const R = body.spacing * 1.35;
   const R2 = R * R;
   const box = body.bbox(R);
-  const scale = ctx.getTransform().a;
   const snap = (n: number) => Math.round(n * scale) / scale;
   const x0 = Math.floor(box.left / cell);
   const x1 = Math.ceil(box.right / cell);
@@ -87,10 +79,11 @@ export function drawBody(ctx: CanvasRenderingContext2D, body: SoftBody, color: s
     const len2 = sx * sx + sy * sy;
     if (len2 >= near * 1.6 && len2 <= near * 36) strands.push({ ax: a.x, ay: a.y, sx, sy, len2 });
   }
-  ctx.fillStyle = color;
-  ctx.beginPath();
+  // Adjacent blocks share one path rectangle, including under a warp.
+  const runs: number[] = [];
   for (let iy = y0; iy <= y1; iy++) {
     const cy = (iy + 0.5) * cell;
+    let previous = -Infinity;
     for (let ix = x0; ix <= x1; ix++) {
       const cx = (ix + 0.5) * cell;
       let field = 0;
@@ -122,13 +115,46 @@ export function drawBody(ctx: CanvasRenderingContext2D, body: SoftBody, color: s
       const key = iy * 100003 + ix;
       if (field >= ON || (field >= OFF && was.has(key))) {
         now.add(key);
-        const a = snap(ix * cell);
-        const b = snap(iy * cell);
-        ctx.rect(a, b, snap((ix + 1) * cell) - a, snap((iy + 1) * cell) - b);
+        const end = snap((ix + 1) * cell);
+        if (ix === previous + 1) runs[runs.length - 2] = end - runs[runs.length - 4];
+        else {
+          const a = snap(ix * cell), b = snap(iy * cell);
+          runs.push(a, b, end - a, snap((iy + 1) * cell) - b);
+        }
+        previous = ix;
       }
     }
   }
   body.cells = now;
+  return runs;
+}
+
+// Keep unwarped horizontal runs for stationary silhouettes. Face, breathing,
+// gaze and squash still use the current frame's transforms.
+const silhouettes = new WeakMap<SoftBody, { scale: number; cell: number; runs: number[] }>();
+
+/**
+ * Fill every grid cell whose metaball field (summed from the particles)
+ * crosses the threshold. The grid is fixed to the screen, so the body is
+ * always made of the same square blocks and its edge crawls cell by cell as
+ * it moves and deforms, like liquid pixels.
+ */
+export function drawBody(ctx: CanvasRenderingContext2D, body: SoftBody, color: string, solids: { left: number; top: number; right: number; bottom: number }[] = [], stretch = 0, resting = false) {
+  const cell = PIXEL * view.k;
+  const scale = ctx.getTransform().a;
+  const snap = (n: number) => Math.round(n * scale) / scale;
+  const cached = silhouettes.get(body);
+  let runs: number[];
+  if (resting && cached && cached.scale === scale && cached.cell === cell) {
+    runs = cached.runs;
+  } else {
+    runs = bodyRuns(body, solids, cell, scale);
+    if (resting) silhouettes.set(body, { scale, cell, runs });
+    else if (cached) silhouettes.delete(body);
+  }
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < runs.length; i += 4) ctx.rect(runs[i], runs[i + 1], runs[i + 2], runs[i + 3]);
   ctx.fill();
   if (stretch > 0.05) {
     // The wake-up stretch narrows the body; the arms share that same transform.

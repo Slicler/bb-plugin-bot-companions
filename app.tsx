@@ -532,33 +532,68 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     busyIds: new Set(threads.filter(isLive).map((t) => t.id)),
   };
   const friendsRef = useRef<Friend[]>([]);
+  const refreshPose = useRef<(() => void) | null>(null);
+  const needsInput = info.current.pending;
+  // Native thread status stays live even when animation and tool polling sleep.
+  useEffect(() => { refreshPose.current?.(); }, [status, needsInput]);
 
   useEffect(() => {
-    let live = true;
+    if (off) return;
+    let live = true, shared = false, generation = 0;
+    let timer = 0;
+    const show = (value: Bot | null) => setBot(old => JSON.stringify(old) === JSON.stringify(value) ? old : value);
     const refresh = () => {
-      if (document.hidden) return;
+      if (shared || document.hidden) return;
+      const seq = ++generation;
       rpc.call('owner', { threadId, projectId }).then(
-        (v) => live && setBot((old) => (JSON.stringify(old) === JSON.stringify(v) ? old : v)),
-        () => {
-          // A failed lookup keeps the bot it already has; only a real "no owner" answer removes it.
-        },
+        v => { if (live && generation === seq) show(v); }, () => {},
       );
       rpc.call('bots', {}).then(
-        (v) => {
-          friendsRef.current = v;
-        },
-        () => {},
+        v => { if (live && generation === seq) friendsRef.current = v; }, () => {},
       );
+      timer = window.setTimeout(refresh, 15_000);
     };
-    refresh();
-    const timer = setInterval(refresh, 15000);
-    document.addEventListener('visibilitychange', refresh);
+    type Roster = {
+      bots: Bot[];
+      threadBindings: { threadId: string; botId: string }[];
+      projectOwners: { projectId: string; botId: string }[];
+    };
+    const receive = (event: Event) => {
+      const data = (event as CustomEvent<Roster>).detail;
+      if (!data?.bots || !data.threadBindings || !data.projectOwners) return;
+      shared = true;
+      generation++;
+      clearTimeout(timer);
+      const { bots, threadBindings, projectOwners } = data;
+      const id = threadBindings.find(t => t.threadId === threadId)?.botId
+        ?? bots.find(b => b.mainThreadId === threadId)?.id
+        ?? projectOwners.find(p => p.projectId === projectId)?.botId;
+      friendsRef.current = bots.map(({ id, name, avatar, mainThreadId }) => ({
+        id, name, color: avatar.color, shape: avatar.shape, mainThreadId,
+      }));
+      const owner = bots.find(b => b.id === id);
+      show(owner ? { id: owner.id, name: owner.name, avatar: owner.avatar, mainThreadId: owner.mainThreadId } : null);
+    };
+    const connect = () => {
+      clearTimeout(timer);
+      shared = false;
+      if (document.hidden) return;
+      window.dispatchEvent(new Event('sc:roster:read:v1'));
+      // Allow Mobile's initial read to finish. Standalone installs keep their RPC path.
+      if (!shared) timer = window.setTimeout(refresh, 350);
+    };
+    window.addEventListener('sc:roster:v1', receive);
+    window.addEventListener('sc:roster:offline:v1', connect);
+    document.addEventListener('visibilitychange', connect);
+    connect();
     return () => {
       live = false;
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', refresh);
+      clearTimeout(timer);
+      window.removeEventListener('sc:roster:v1', receive);
+      window.removeEventListener('sc:roster:offline:v1', connect);
+      document.removeEventListener('visibilitychange', connect);
     };
-  }, [rpc, threadId, projectId]);
+  }, [rpc, threadId, projectId, off]);
 
   useEffect(() => {
     if (!bot || !shown || off) return;
@@ -577,9 +612,8 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     let shownOps: Op[] = [];
     let place = '';
     let actorBox = '';
-    let lastDraw = 0;
-    let lastWork = 0;
-    let lively = false;
+    let nextWork = 0;
+    let asleep = false;
     let raf = 0;
     let nap = 0;
     let last = 0;
@@ -616,7 +650,10 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     // The message box grows and shrinks as you click in and type: re-measure
     // on the very next frame so the body never sits inside a box that moved.
     let boxed: Element | null = null;
-    const boxWatcher = new ResizeObserver(() => (nextMeasure = 0));
+    const boxWatcher = new ResizeObserver(() => {
+      nextMeasure = 0;
+      if (asleep) refreshPose.current?.();
+    });
     let forced: string | null = null;
     // What the agent is doing (running, reading, searching...), asked of the
     // backend about once a second and only while the chat is working.
@@ -625,7 +662,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     let outcome: { at: number; turn: 'ok' | 'failed' | 'interrupted' | 'none' } | null = null;
     let asking = false;
     const askWork = () => {
-      if (!busy.current || document.hidden || document.documentElement.hasAttribute('data-calm') || asking) return;
+      if (!busy.current || !document.hasFocus() || document.hidden || document.documentElement.hasAttribute('data-calm') || asking) return;
       asking = true;
       rpc.call('activity', { threadId }).then(
         (v) => {
@@ -634,16 +671,17 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
           live.queued = v.queued;
           live.demo = v.demo;
           if (v.context !== null) live.context = v.context;
-          if (v.kind !== 'none') work = { kind: v.kind, until: performance.now() + 1100 };
+          if (v.kind !== 'none') work = { kind: v.kind, until: performance.now() + 1850 };
         },
         () => {
           asking = false;
         },
       );
     };
-    const workTimer = setInterval(askWork, 800);
-    // Seed the context meter, which should show even before the next turn.
-    rpc.call('activity', { threadId }).then(
+    let nextActivity = performance.now() + 1500;
+    // Seed once on the first focused frame, including idle chats.
+    let seeded = false;
+    const seed = () => rpc.call('activity', { threadId }).then(
       (v) => {
         if (v.context !== null) live.context = v.context;
       },
@@ -713,7 +751,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
     // Watch the reply grow without reading the whole transcript: only the nodes
     // that were added or removed are measured, and only while the chat is working.
     const watcher = new MutationObserver((records) => {
-      if (!busy.current) return;
+      if (asleep || !busy.current) return;
       let grown = 0;
       for (const m of records) {
         if (m.type === 'characterData') grown += (m.target.nodeValue?.length ?? 0) - (m.oldValue?.length ?? 0);
@@ -776,20 +814,55 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       }
     };
 
+    const requestFrame = () => {
+      nap = 0;
+      raf = requestAnimationFrame(loop);
+    };
+    // At most one frame is outstanding, including during a focus/visibility pair.
+    const resume = () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(nap);
+      asleep = document.hidden || !document.hasFocus();
+      nextMeasure = nextWork = 0;
+      last = performance.now();
+      if (!document.hidden) requestFrame();
+    };
+    const pause = () => {
+      asleep = true;
+      cancelAnimationFrame(raf);
+      clearTimeout(nap);
+      watcher.disconnect();
+      watched = null;
+      // A partially completed entrance must not leave the actor invisible.
+      if (!document.hidden && (!place || awaitingEntrance)) resume();
+    };
+    const visibility = () => document.hidden ? pause() : resume();
     const loop = (now: number) => {
-      // Manual Calm keeps the loop responsive to input with fewer wakeups.
-      if (document.documentElement.hasAttribute('data-calm')) nap = window.setTimeout(() => (raf = requestAnimationFrame(loop)), 250);
-      else raf = requestAnimationFrame(loop);
-      const btn = actor.current;
-      if (!btn || !anchor.current) return;
-      if (document.hidden) {
-        last = now;
-        return;
+      if (document.hidden) return;
+      asleep = !document.hasFocus();
+      const calm = document.documentElement.hasAttribute('data-calm');
+      const still = asleep || reduced.matches || bot.avatar.motion === 'still' || calm;
+      const due = now >= nextWork - 1;
+      const interval = 1000 / (still && !input.current.down ? 12 : 60);
+      if (due) nextWork = now - nextWork >= interval ? now + interval : nextWork + interval;
+      // In a background window draw once on a real status/geometry change.
+      if (!asleep) {
+        const delay = calm ? 250 : nextWork - performance.now() - 10;
+        if (delay > 1 && still) nap = window.setTimeout(requestFrame, delay);
+        else requestFrame();
       }
-      // Quiet and settled: wake about 30 times a second instead of 60.
-      if (!lively && now - lastWork < 30) return;
-      lastWork = now;
-      const dt = Math.min(0.05, (now - last) / 1000 || 0);
+      const btn = actor.current;
+      if (!btn || !anchor.current || !due) return;
+      if (!asleep && !calm && !seeded) {
+        seeded = true;
+        nextActivity = now + 1500;
+        if (busy.current) askWork();
+        else void seed();
+      } else if (!asleep && busy.current && now >= nextActivity) {
+        nextActivity = now + 1500;
+        askWork();
+      }
+      const dt = asleep ? 0 : Math.min(0.05, (now - last) / 1000 || 0);
       last = now;
 
       // Measure the chat pane and the message box a few times a second.
@@ -816,7 +889,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         // Bottom padding is space other plugins reserve (the mobile bots bar), not floor.
         const floor = Math.min(innerHeight, r.bottom - (parseFloat(getComputedStyle(pane!).paddingBottom) || 0));
         // Watch the reply text grow, to tell talking from thinking.
-        const thread = pane?.querySelector('[data-thread-window]') ?? null;
+        const thread = asleep ? null : pane?.querySelector('[data-thread-window]') ?? null;
         if (thread !== watched) {
           watcher.disconnect();
           watched = thread;
@@ -867,7 +940,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
             const arriving = bodyRef.current!;
             moveBody(arriving, 0, box.top - spacing * 0.45 - arriving.bbox().bottom);
           }
-          if (slot && sr?.width && !reduced.matches && bot.avatar.motion !== 'still' && !document.documentElement.hasAttribute('data-calm')) {
+          if (slot && sr?.width && !still) {
             const eyes = slot.querySelector('.sc-pixel-eyes');
             const dir = Math.sign(to.x - sr.left - sr.width / 2);
             glance = eyes?.animate([{ translate: '0' }, { translate: `${dir * 0.65}px 0` }], { duration: 190, fill: 'forwards' });
@@ -879,7 +952,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       }
       const body = bodyRef.current;
       if (!body || !world) return;
-      const still = reduced.matches || bot.avatar.motion === 'still' || document.documentElement.hasAttribute('data-calm');
+      if (asleep && awaitingEntrance) entranceAt = -Infinity;
       const ui = input.current;
       if (out && awaitingEntrance && now - entranceAt >= 190) {
         awaitingEntrance = false;
@@ -932,7 +1005,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         if (spoke) quietUntil = now + 2800;
         outcome = { at: now, turn: 'none' };
         const mine = outcome;
-        rpc.call('activity', { threadId }).then(
+        if (!asleep) rpc.call('activity', { threadId }).then(
           (v) => {
             mine.turn = v.turn;
             if (v.context !== null) live.context = v.context;
@@ -1254,7 +1327,8 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       const stretch = now < wakeUntil && !still ? Math.sin(Math.PI * Math.min(1, (1400 - (wakeUntil - now)) / 1400)) : 0;
 
       // Physics at a fixed step, however fast the screen refreshes.
-      acc = Math.min(acc + dt, STEP * 8);
+      // Bound catch-up after a slow frame.
+      acc = Math.min(acc + dt, STEP * 10);
       const msgBox = world.solids[0];
       if (launching) {
         const box = body.bbox();
@@ -1309,8 +1383,8 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         if (!resting) body.step(STEP, fxWorld);
         if (gear && kindNow) gearPose = gear.step(STEP, gearPivot(bot, kindNow, body), body, fxWorld, k);
         floater.step(STEP, body.faceAt.x, body.bbox().top, k);
-        bits.step(STEP, fxWorld, body, cellPx, k);
-        boxes.step(STEP, stepWorld, body, k);
+        if (bits.list.length) bits.step(STEP, fxWorld, body, cellPx, k);
+        if (boxes.list.length) boxes.step(STEP, stepWorld, body, k);
         acc -= STEP;
       }
       if (still) {
@@ -1356,18 +1430,16 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       } else settleSince = 0;
 
       // Draw: drops, body, face — all on the same screen-fixed block grid.
-      // Lively moments draw at up to 60 fps, quiet ones at 30; physics keeps
-      // its fixed step either way.
-      lively = body.held || !!chore || tankLevel > 0 || paceLevel > 0 || !body.grounded || body.drops.length > 0 || bits.list.length > 0 || boxes.list.length > 0 || (!!gear && gear.mode !== 'on') || mood === 'talking' || mood === 'working' || mood === 'needs' || mood === 'done' || mood === 'failed' || guests.length > 0 || helpers > 0 || live.queued > 0 || now < chewUntil || ui.down || now < ui.greet || !!peekAt || !!bubbleAt || now < dizzyUntil || now < heartsUntil || now < bulbUntil || now < wakeUntil || (puddle > 0.01 && puddle < 0.99);
-      if (now - lastDraw >= (lively ? 15 : 32)) {
-        lastDraw = now;
+      {
         const ratio = devicePixelRatio || 1;
         rec.reset(ratio);
         const r = rec as unknown as CanvasRenderingContext2D;
-        rec.beginLayer({ cell: (PIXEL * k) / 2, shade: false });
-        drawDrops(r, body.drops, bot.avatar.color);
-        rec.endLayer();
-        drawBoxes(r, boxes.list);
+        if (body.drops.length) {
+          rec.beginLayer({ cell: (PIXEL * k) / 2, shade: false });
+          drawDrops(r, body.drops, bot.avatar.color);
+          rec.endLayer();
+        }
+        if (boxes.list.length) drawBoxes(r, boxes.list);
         // Squash or shift the drawing (not the physics) for the nap, the stretch and peek-a-boo.
         const box0 = body.bbox();
         const sx = 1 + 0.5 * puddle - 0.18 * stretch;
@@ -1417,7 +1489,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         // Peek-a-boo sinks into whatever it stands on: the message box or the floor.
         const clipY = sink > 0 ? box0.bottom : null;
         if (warped) rec.setWarp({ ox: cx, oy: box0.bottom, sx, sy, dx: sway, dy: sink - lift }, clipY);
-        drawBody(r, body, bot.avatar.color, stage.solids, stretch);
+        drawBody(r, body, bot.avatar.color, stage.solids, stretch, resting);
         // The face moves with the body but keeps its shape.
         if (warped) rec.setWarp({ ox: 0, oy: 0, sx: 1, sy: 1, dx: sway, dy: (box0.bottom + (body.center.y - box0.bottom) * sy + sink - lift) - body.center.y }, clipY);
         const gaze = handoff ? look ?? { x: cx, y: box0.top - 60 * k } : mood === 'watching' ? caret : look;
@@ -1473,18 +1545,21 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
           rec.replay(ctx);
           ctx.restore();
           shownOps = rec.ops.slice();
-          canvas.dataset.drops = String(body.drops.length);
+          const drops = String(body.drops.length);
+          if (canvas.dataset.drops !== drops) canvas.dataset.drops = drops;
         }
       }
 
-      // The invisible button follows the body for picking it up.
+      // Move the hit area without laying out the page on every physics tick.
+      // Undo the scale for the label, which stays at its original text size.
       const box = body.bbox(PIXEL * k);
-      const nextBox = `${box.left},${box.top},${box.right - box.left},${box.bottom - box.top}`;
+      const sx = (box.right - box.left) / 100;
+      const sy = (box.bottom - box.top) / 100;
+      const nextBox = `translate(${box.left}px, ${box.top}px) scale(${sx}, ${sy})`;
       if (nextBox !== actorBox) {
         actorBox = nextBox;
-        btn.style.transform = `translate(${box.left}px, ${box.top}px)`;
-        btn.style.width = `${box.right - box.left}px`;
-        btn.style.height = `${box.bottom - box.top}px`;
+        btn.style.transform = nextBox;
+        if (bubble.current) bubble.current.style.scale = `${1 / sx} ${1 / sy}`;
       }
       const pose = body.held ? 'held' : perch !== null ? 'perched' : body.grounded ? 'resting' : 'airborne';
       if (btn.dataset.pose !== pose) btn.dataset.pose = pose;
@@ -1495,11 +1570,20 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
         if (bubble.current.dataset.visible !== String(greeting)) bubble.current.dataset.visible = String(greeting);
       }
     };
-    raf = requestAnimationFrame(loop);
+    refreshPose.current = () => { if (asleep && !document.hidden) resume(); };
+    window.addEventListener('focus', resume);
+    window.addEventListener('blur', pause);
+    window.addEventListener('resize', refreshPose.current);
+    document.addEventListener('visibilitychange', visibility);
+    resume();
     return () => {
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('blur', pause);
+      window.removeEventListener('resize', refreshPose.current!);
+      refreshPose.current = null;
+      document.removeEventListener('visibilitychange', visibility);
       cancelAnimationFrame(raf);
       clearTimeout(nap);
-      clearInterval(workTimer);
       watcher.disconnect();
       boxWatcher.disconnect();
       window.removeEventListener('pointermove', onLook);
@@ -1519,7 +1603,7 @@ function Companion({ threadId, projectId }: { threadId: string; projectId: strin
       if (out) {
         const body = bodyRef.current;
         const slot = barSlot(bot.id);
-        if (body && slot && !reduced.matches && !document.documentElement.hasAttribute('data-calm')) diveHome(bot, body.bbox(), out.token);
+        if (body && slot && !asleep && !reduced.matches && !document.documentElement.hasAttribute('data-calm')) diveHome(bot, body.bbox(), out.token);
         else markIn(slot ?? out.slot, out.token);
       }
       bodyRef.current = null;

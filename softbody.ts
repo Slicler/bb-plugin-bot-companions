@@ -249,13 +249,15 @@ export class SoftBody {
     const ps = this.particles;
     const n = ps.length;
 
-    // 1. Predict.
+    // 1. Predict. These coefficients are shared by all particles in a step.
+    const contactDrag = Math.exp(-10 * h);
+    const airDrag = Math.exp(-(this.hand ? 1.6 : 0.9) * h);
     for (const p of ps) {
       p.sx = 0;
       p.sy = 0;
       if (!p.grab) p.vy += t.gravity * h;
       // Air drag; a bit more while hanging so swings die down like a real weight.
-      const damp = Math.exp(-(p.contact ? 10 : this.hand ? 1.6 : 0.9) * h);
+      const damp = p.contact ? contactDrag : airDrag;
       p.vx *= damp;
       p.vy *= damp;
       p.px = p.x + p.vx * h;
@@ -361,9 +363,10 @@ export class SoftBody {
         const q = ps[j];
         const dx = q.px - p.px;
         const dy = q.py - p.py;
-        const d = Math.hypot(dx, dy);
         const max = this.linkRest[k] * (this.hand ? 3.2 : 2.2);
-        if (d <= max || d < 1e-6) continue;
+        if (dx * dx + dy * dy <= max * max) continue;
+        const d = Math.hypot(dx, dy);
+        if (d < 1e-6) continue;
         const fix = (d - max) / d;
         const wp = p.grab ? 0 : 1;
         const wq = q.grab ? 0 : 1;
@@ -413,20 +416,21 @@ export class SoftBody {
     }
 
     // 5. Collide with the world, then derive velocities.
+    const visc = this.hand ? 0.22 : 0.85 * Math.min(1, this.impact * 5 + speed / 350);
+    const keep = Math.exp(-t.friction * 30 * h);
     let hardest = 0;
     this.grounded = false;
     for (const p of ps) {
-      const before = { x: p.px, y: p.py };
+      const beforeX = p.px, beforeY = p.py;
       p.contact = collide(p, world, this.spacing * 0.45);
       // Viscous: gathering back into shape moves the goo but mostly doesn't
       // turn into momentum, so it oozes back instead of springing back.
-      const visc = this.hand ? 0.22 : 0.85 * Math.min(1, this.impact * 5 + speed / 350);
       const nvx = (p.px - p.x - p.sx * visc) / h;
       const nvy = (p.py - p.y - p.sy * visc) / h;
       if (p.contact) {
         // Friction on the tangent, a little bounce on the normal.
-        const nx = p.px - before.x;
-        const ny = p.py - before.y;
+        const nx = p.px - beforeX;
+        const ny = p.py - beforeY;
         const nl = Math.hypot(nx, ny) || 1;
         const ux = nx / nl;
         const uy = ny / nl;
@@ -436,7 +440,6 @@ export class SoftBody {
         const incoming = Math.abs(p.vx * ux + p.vy * uy);
         hardest = Math.max(hardest, incoming);
         // Friction is a rate, so it feels the same at any step size.
-        const keep = Math.exp(-t.friction * 30 * h);
         const out = Math.max(0, Math.min(vn, incoming * t.bounce));
         p.vx = tx * keep + ux * out;
         p.vy = ty * keep + uy * out;

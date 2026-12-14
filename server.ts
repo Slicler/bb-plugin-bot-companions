@@ -51,8 +51,52 @@ export default function plugin(bb: BbPluginApi) {
       .finally(()=>{pending=null;});
     return pending;
   };
+  // Cache only the fields used by the animation, never tool output or chat text.
+  // Repeated polls can then ask for just the events after the newest sequence.
+  type Events = Awaited<ReturnType<typeof bb.sdk.threads.events.list>>;
+  const summarize = ({ seq, type, data }: Events[number]) => {
+    const { item, status, contextWindowUsage } = data as {
+      item?: { id?: string; type?: string; status?: string };
+      status?: string;
+      contextWindowUsage?: { usedTokens?: number; modelContextWindow?: number };
+    };
+    return { seq, type, status, item: item && { id: item.id, type: item.type, status: item.status },
+      used: contextWindowUsage?.usedTokens, capacity: contextWindowUsage?.modelContextWindow };
+  };
+  type Summary = ReturnType<typeof summarize>;
+  const recent = new Map<string, { rows: Summary[]; retryAt: number }>();
+  const readActivity = async (threadId: string) => {
+    let previous = recent.get(threadId);
+    let retryAt = previous?.retryAt ?? 0;
+    const metadata = ['turn/completed', 'system/thread/interrupted', 'thread/contextWindowUsage/updated'] as const;
+    const all = ['item/started', 'item/completed', ...metadata] as const;
+    const lite = Date.now() < retryAt;
+    // Start fresh after a backoff so skipped item events don't leave stale work.
+    if (!lite && retryAt) { previous = undefined; retryAt = 0; }
+    const newest = previous?.rows[0]?.seq;
+    const query = { threadId, order: 'desc' as const, afterSeq: newest == null ? undefined : String(newest) };
+    let events: Events;
+    const limit = 32;
+    try {
+      events = await bb.sdk.threads.events.list({ ...query, limit: String(limit), types: lite ? metadata : all });
+    } catch (error) {
+      if (lite || !/HTTP 413|exceeds the 8 MiB limit/.test(String(error))) throw error;
+      // An individual completed tool call can exceed the entire response
+      // budget. Keep turn status and context live while backing off item reads.
+      retryAt = Date.now() + 30_000;
+      events = await bb.sdk.threads.events.list({ threadId, order: 'desc', limit: '8', types: metadata });
+      previous = undefined;
+    }
+    const rows = events.map(summarize);
+    if (previous && events.length < limit) rows.push(...previous.rows);
+    recent.delete(threadId);
+    rows.length = Math.min(rows.length, 100);
+    recent.set(threadId, { rows, retryAt });
+    if (recent.size > 64) recent.delete(recent.keys().next().value!);
+    return rows;
+  };
   const activity = async (threadId: string) => {
-    const rows = await bb.sdk.threads.events.list({ threadId, order: 'desc', limit: '100', types: ['item/started', 'item/completed', 'turn/completed', 'system/thread/interrupted', 'thread/contextWindowUsage/updated'] });
+    const rows = await readActivity(threadId);
     const done = new Set<string>();
     let kind: z.infer<typeof work> = 'none';
     let failed = 0, streak = true, context: number | null = null, turn: z.infer<typeof turnEnd> = 'none', closed = false;
@@ -60,7 +104,7 @@ export default function plugin(bb: BbPluginApi) {
       // Newest first: a finished or interrupted turn closes everything older than it.
       if (row.type === 'turn/completed' || row.type === 'system/thread/interrupted') {
         if (!closed) {
-          turn = row.type === 'system/thread/interrupted' ? 'interrupted' : (row.data as { status?: string }).status === 'completed' ? 'ok' : 'failed';
+          turn = row.type === 'system/thread/interrupted' ? 'interrupted' : row.status === 'completed' ? 'ok' : 'failed';
           closed = true;
         }
         if (kind !== 'none' || context !== null || done.size || failed) break;
@@ -68,11 +112,10 @@ export default function plugin(bb: BbPluginApi) {
       }
       if (closed && row.type !== 'thread/contextWindowUsage/updated') break;
       if (row.type === 'thread/contextWindowUsage/updated') {
-        const u = (row.data as { contextWindowUsage?: { usedTokens?: number; modelContextWindow?: number } }).contextWindowUsage;
-        if (context === null && u?.usedTokens != null && u.modelContextWindow) context = Math.min(1, u.usedTokens / u.modelContextWindow);
+        if (context === null && row.used != null && row.capacity) context = Math.min(1, row.used / row.capacity);
         continue;
       }
-      const item = (row.data as { item?: { id?: string; type?: string; status?: string } }).item;
+      const item = row.item;
       if (!item?.id) continue;
       if (row.type === 'item/completed') {
         done.add(item.id);

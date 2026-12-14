@@ -35,7 +35,7 @@ The animation is built to be cheap:
 
 - Each frame's blocks are recorded first and the canvas is only repainted when they change, so a resting companion repaints a few times a second.
 - The canvas covers only the companion, not the window, and moves with a compositor-only transform.
-- Drawing is capped at 60 fps while lively (held, airborne, dripping, talking) and 30 fps while quiet. Moving bodies use a fixed 180 Hz physics step. Settled bodies pause the solver while blinks, gaze and breathing continue.
+- Companions target 60 fps while the BB window has focus. When another app has focus, animation and tool polling pause. A status or layout change can refresh the pose once. Hidden windows skip drawing. Moving bodies use a fixed 180 Hz physics step. At rest the renderer reuses the silhouette while blinks, gaze and breathing continue. Adjacent pixels share one horizontal drawing command.
 - The chat transcript is only read while the chat is working.
 - Reduced motion, and bb's Calm mode (`html[data-calm]`), stop the ambient motion.
 
@@ -55,7 +55,7 @@ bb plugin reload bot-companions
 - `softbody.ts`: particle simulation (springs, pressure, tearing, drops, grab and throw).
 - `sprites.ts`: block rendering, faces and moods.
 - `app.tsx`: the chat header slot, animation loop, and sidebar switch.
-- `server.ts`: reads bots from the Bots Sidebar plugin, cached for five seconds.
+- `server.ts`: provides activity and standalone bot lookups. With Mobile enabled, the companion reads the shared display roster via the window event sc:roster:v1. It never receives private bot state.
 
 This is a stylized viscoelastic animation, not a scientific fluid solver.
 
